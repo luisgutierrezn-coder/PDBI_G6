@@ -36,6 +36,10 @@ class _EvaluationScreenState extends State<EvaluationScreen> {
   int? pacienteSesionId;
   int? _therapySessionId;
 
+  // Id (tabla sessions) del último resultado guardado del ejercicio actual,
+  // para poder descartarlo con "Reiniciar ejercicio".
+  int? _ultimoResultadoId;
+
   Patient? pacienteSeleccionado;
 
   bool _sessionStarted = false;
@@ -311,6 +315,7 @@ Map<String, dynamic>? _pythonResult;
     setState(() {
       pacienteSesionId = widget.patient!.id;
       _therapySessionId = null;
+      _ultimoResultadoId = null;
       resultadoGuardado = false;
       guardandoResultado = false;
       _currentExerciseIndex = 0;
@@ -447,6 +452,7 @@ Map<String, dynamic>? _pythonResult;
 
     setState(() {
       _currentExerciseIndex++;
+      _ultimoResultadoId = null;
       resultadoGuardado = false;
       guardandoResultado = false;
     });
@@ -504,7 +510,8 @@ Map<String, dynamic>? _pythonResult;
         cameraSource: _cameraSource,
       );
 
-      await DatabaseService.instance.insertExerciseSession(
+      _ultimoResultadoId =
+          await DatabaseService.instance.insertExerciseSession(
         patientId: patientId,
         result: resultadoMap,
         therapySessionId: _therapySessionId,
@@ -533,6 +540,38 @@ Map<String, dynamic>? _pythonResult;
         });
       }
     }
+  }
+
+  // ==================================================
+  // DESCARTAR RESULTADO ("Reiniciar ejercicio")
+  // ==================================================
+
+  Future<void> _descartarResultado() async {
+    // Si justo se está guardando, espera a que termine para poder borrarlo.
+    for (var i = 0; i < 50 && guardandoResultado; i++) {
+      await Future.delayed(const Duration(milliseconds: 100));
+    }
+
+    final id = _ultimoResultadoId;
+
+    if (id != null) {
+      try {
+        await DatabaseService.instance.deleteExerciseSession(id);
+        debugPrint('Resultado $id descartado para repetir el ejercicio');
+      } catch (e) {
+        debugPrint('Error descartando resultado: $e');
+      }
+    }
+
+    if (!mounted) return;
+
+    setState(() {
+      _ultimoResultadoId = null;
+      _pythonResult = null;
+      resultadoGuardado = false;
+      guardandoResultado = false;
+      mensaje = 'Ejercicio reiniciado: se descartaron los datos anteriores.';
+    });
   }
 
   void _showMessage(String message) {
@@ -621,6 +660,7 @@ Map<String, dynamic>? _pythonResult;
         onNextExercise: _nextExercise,
         onFinishSession: _endSession,
         onExerciseCompleted: _guardarResultado,
+        onRestartExercise: _descartarResultado,
 
         onShowCamera1: _showCamera1,
         onShowCamera2: _showCamera2,

@@ -1,5 +1,6 @@
 
 import threading
+import time
 from statistics import median
 
 from metrics.pinch_metrics import (
@@ -23,6 +24,13 @@ from metrics.full_fist_metrics import (
     calculate_repetition_metrics as calculate_full_fist_repetition_metrics,
     calculate_session_metrics as calculate_full_fist_session_metrics,
     calculate_reference_angles
+)
+
+from metrics.exercise_reliability import (
+    contadores_vacios as reliability_counters,
+    registrar_ventana_central as register_central_window,
+    calcular_confiabilidad as calculate_repetition_reliability,
+    calcular_confiabilidad_sesion as calculate_session_reliability
 )
 
 
@@ -263,7 +271,15 @@ class SessionManager:
 
                 # Contadores de calidad del seguimiento
                 "frames_total": 0,
-                "frames_valid": 0
+                "frames_valid": 0,
+
+                # Gestos reconocidos, para el índice de confiabilidad.
+                # gesture_frames guarda (tiempo_s, gesto, mano) de cada frame;
+                # al terminar la repetición solo los de la ventana central
+                # pasan a gesture_counts.
+                "gesture_counts": reliability_counters(),
+                "gesture_frames": [],
+                "start_time": time.perf_counter()
             }
 
             # ------------------------------------------
@@ -346,6 +362,37 @@ class SessionManager:
 
             if valid:
                 current["frames_valid"] += 1
+
+    # ==================================================
+    # GESTO RECONOCIDO (ÍNDICE DE CONFIABILIDAD)
+    # ==================================================
+
+    def add_gesture(self, gesture, hand_detected):
+
+        """
+        Registra el gesto que reconoció el clasificador en un
+        frame de la fase de ejecución. gesture es None si el
+        gesto fue dudoso o el clasificador no está disponible.
+
+        Solo se guarda con su tiempo: el conteo se hace en
+        finish_rep, con los frames de la ventana central.
+        """
+
+        with self.lock:
+
+            if (
+                self.phase != "EXECUTING"
+                or not self.repetitions
+            ):
+                return
+
+            current = self.repetitions[-1]
+
+            current["gesture_frames"].append((
+                time.perf_counter() - current["start_time"],
+                gesture,
+                hand_detected
+            ))
 
     # ==================================================
     # ALMACENAR MUESTRAS
@@ -450,7 +497,67 @@ class SessionManager:
                 )
 
 
+            # ------------------------------------------
+            # ÍNDICE DE CONFIABILIDAD (TODOS LOS EJERCICIOS)
+            # Solo cuentan los segundos centrales de la ejecución.
+            # ------------------------------------------
+
+            duration = time.perf_counter() - current["start_time"]
+
+            current["gesture_counts"] = reliability_counters()
+
+            window_start, window_end, discarded = (
+                register_central_window(
+                    current["gesture_counts"],
+                    self.exercise,
+                    current.pop("gesture_frames", []),
+                    duration
+                )
+            )
+
+            reliability = calculate_repetition_reliability(
+                current["gesture_counts"],
+                self.exercise
+            )
+
+            reliability["window_s"] = [
+                round(window_start, 2),
+                round(window_end, 2)
+            ]
+            reliability["execution_s"] = round(duration, 2)
+            reliability["frames_outside_window"] = discarded
+
+            current.setdefault("metrics", {})["reliability"] = reliability
+
             self.phase = "WAITING_NEXT"
+
+    # ==================================================
+    # CONFIABILIDAD DE LA ÚLTIMA REPETICIÓN
+    # ==================================================
+
+    def last_repetition_reliability(self, rep_number=None):
+
+        """
+        Devuelve (número, confiabilidad) de la última repetición
+        ya terminada, o (None, None) si todavía no se calculó.
+        Con rep_number, solo la devuelve si es esa repetición.
+        """
+
+        with self.lock:
+
+            if not self.repetitions:
+                return None, None
+
+            current = self.repetitions[-1]
+            reliability = current.get("metrics", {}).get("reliability")
+
+            if reliability is None:
+                return None, None
+
+            if rep_number is not None and current["number"] != rep_number:
+                return None, None
+
+            return current["number"], dict(reliability)
 
     # ==================================================
     # COMPLETAR SESIÓN
@@ -599,6 +706,18 @@ class SessionManager:
 
                     "summary": summary
                 }
+
+            if self.result is not None:
+                self.result["reliability"] = (
+                    calculate_session_reliability(
+                        [
+                            (rep["number"], rep["gesture_counts"])
+                            for rep in self.repetitions
+                            if "gesture_counts" in rep
+                        ],
+                        self.exercise
+                    )
+                )
 
             if extra and self.result is not None:
                 self.result.update(extra)

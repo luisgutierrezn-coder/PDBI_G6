@@ -15,6 +15,7 @@ from metrics.session_manager import SessionManager
 from metrics import emg_metrics, emg_progreso
 from camera_manager import CameraManager
 from hand_tracking import HandTracker
+from gesture_classifier import GestureClassifier
 from placas import GestorPlacas, buscar_placas, CODIGO_MAKI
 import wifi_ble
 from pydantic import BaseModel
@@ -66,6 +67,9 @@ window_1_created = False
 window_2_created = False
 
 session_manager = SessionManager()
+
+# Clasificador de gestos para el índice de confiabilidad (se carga en startup)
+gesture_classifier = None
 
 # ==================================================
 # WEBCAM LOCAL PARA PRUEBAS
@@ -125,9 +129,12 @@ def close_all_camera_windows():
 @app.on_event("startup")
 async def startup_event():
 
-    global tracker_1, tracker_2
+    global tracker_1, tracker_2, gesture_classifier
 
     print("Iniciando MaKi...")
+
+    # Si falta el intérprete TFLite queda desactivado y la sesión sigue sin índice
+    gesture_classifier = GestureClassifier()
 
     # Registrar cámaras ESP (la dirección se configura desde Dispositivos)
     camera_manager.add_camera("camera_1")
@@ -674,6 +681,29 @@ def webcam_capture_loop(
 
                 session_manager.add_frame(
                     valid=sample is not None
+                )
+
+                # Gesto del frame para el índice de confiabilidad
+                gesture = None
+                if gesture_classifier is not None:
+                    gesture, _ = gesture_classifier.clasificar(
+                        landmarks,
+                        frame.shape
+                    )
+
+                session_manager.add_gesture(
+                    gesture,
+                    hand_detected=landmarks is not None
+                )
+
+                cv2.putText(
+                    display,
+                    f"Gesto: {gesture or '--'}",
+                    (20, display.shape[0] - 20),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.7,
+                    (255, 200, 0),
+                    2
                 )
 
                 if sample is not None:
@@ -1973,10 +2003,33 @@ async def next_positioning():
 @app.post("/rehabilitation/next-repetition")
 async def next_repetition():
 
+    # Repetición que se está ejecutando ahora (la que esta señal termina)
+    snapshot = session_manager.snapshot()
+    rep_number = (
+        snapshot["current_rep"]
+        if snapshot["phase"] == "EXECUTING"
+        else None
+    )
+
     rehab_rep_event.set()
 
+    # Espera (máx. 1 s) a que webcam_capture_loop cierre la repetición
+    # y calcule su confiabilidad, para devolverla a la app.
+    number, reliability = None, None
+
+    if rep_number is not None:
+        for _ in range(100):
+            number, reliability = (
+                session_manager.last_repetition_reliability(rep_number)
+            )
+            if reliability is not None:
+                break
+            await asyncio.sleep(0.01)
+
     return {
-        "success": True
+        "success": True,
+        "repetition": number,
+        "reliability": reliability
     }
 
 @app.post("/rehabilitation/finish")

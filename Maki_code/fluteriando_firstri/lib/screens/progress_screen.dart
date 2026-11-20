@@ -1245,6 +1245,9 @@ class _ProgressScreenState extends State<ProgressScreen> {
             ],
           ),
 
+          // ÍNDICE DE CONFIABILIDAD (todos los ejercicios)
+          ..._buildReliability(result['reliability']),
+
           // MÉTRICAS DE FULL FIST
           if (exercise == 'full_fist') ...[
             const SizedBox(height: 16),
@@ -1297,6 +1300,137 @@ class _ProgressScreenState extends State<ProgressScreen> {
         ],
       ),
     );
+  }
+
+  // --------------------------------------------------
+  // ÍNDICE DE CONFIABILIDAD DEL EJERCICIO
+  // --------------------------------------------------
+  // Viene de metrics/exercise_reliability.py: qué tan seguro es que el
+  // paciente hizo el ejercicio pedido, según el gesto de cada frame.
+
+  List<Widget> _buildReliability(dynamic rawReliability) {
+    // Sesiones guardadas antes de este cambio no tienen el índice
+    if (rawReliability is! Map) return [];
+
+    final reliability = Map<String, dynamic>.from(rawReliability);
+
+    final double? pct =
+        (reliability['reliability_pct'] as num?)?.toDouble();
+
+    final String level = reliability['level']?.toString() ?? 'sin_datos';
+
+    const levelNames = {
+      'alta': 'Alta',
+      'media': 'Media',
+      'baja': 'Baja',
+      'sin_datos': 'Sin datos',
+    };
+
+    const levelColors = {
+      'alta': Colors.green,
+      'media': Colors.orange,
+      'baja': Colors.red,
+      'sin_datos': Colors.grey,
+    };
+
+    const warningTexts = {
+      'posible_ejercicio_equivocado':
+          'Se reconoció a menudo un gesto de otro ejercicio: posible ejercicio equivocado.',
+      'movimiento_insuficiente':
+          'La mano se quedó mucho tiempo en la posición inicial: posible movimiento insuficiente.',
+      'pocos_cuadros_reconocidos':
+          'Muy pocos frames con un gesto reconocido: no se pudo calcular el índice.',
+    };
+
+    String pctText(String key) {
+      final value = (reliability[key] as num?)?.toDouble();
+      return value != null ? '${value.toStringAsFixed(0)}%' : '--';
+    }
+
+    final warnings = (reliability['warnings'] is List)
+        ? List<String>.from(
+            (reliability['warnings'] as List).map((w) => w.toString()),
+          )
+        : <String>[];
+
+    final Color color = levelColors[level] ?? Colors.grey;
+
+    return [
+      const SizedBox(height: 16),
+
+      Row(
+        children: [
+          const Expanded(
+            child: Text(
+              'Confiabilidad del ejercicio',
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                color: Color(0xFF243447),
+              ),
+            ),
+          ),
+
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(
+              pct != null
+                  ? '${pct.toStringAsFixed(0)}% · ${levelNames[level] ?? level}'
+                  : levelNames[level] ?? level,
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                color: color,
+              ),
+            ),
+          ),
+        ],
+      ),
+
+      const SizedBox(height: 10),
+
+      Row(
+        children: [
+          Expanded(
+            child: _buildSessionMetric('Gesto correcto', pctText('target_pct')),
+          ),
+          Expanded(
+            child: _buildSessionMetric('Preparación', pctText('preparation_pct')),
+          ),
+          Expanded(
+            child: _buildSessionMetric('Otro gesto', pctText('other_pct')),
+          ),
+        ],
+      ),
+
+      ...warnings.map(
+        (warning) => Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Icon(
+                Icons.warning_amber_rounded,
+                color: Colors.orange,
+                size: 18,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  warningTexts[warning] ?? warning,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: Color(0xFF555555),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ];
   }
 
   // --------------------------------------------------

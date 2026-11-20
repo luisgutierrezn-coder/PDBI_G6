@@ -14,6 +14,8 @@ class SessionScreen extends StatefulWidget {
   final VoidCallback onNextExercise;
   final VoidCallback onFinishSession;
   final ValueChanged<Map<String, dynamic>>? onExerciseCompleted;
+  // "Reiniciar ejercicio": descarta el resultado ya guardado de este ejercicio.
+  final Future<void> Function()? onRestartExercise;
   final VoidCallback onShowCamera1;
   final VoidCallback onShowCamera2;
   final VoidCallback onShowBothCameras;
@@ -45,6 +47,7 @@ class SessionScreen extends StatefulWidget {
     required this.onNextExercise,
     required this.onFinishSession,
     this.onExerciseCompleted,
+    this.onRestartExercise,
     required this.onShowCamera1,
     required this.onShowCamera2,
     required this.onShowBothCameras,
@@ -103,6 +106,18 @@ class _SessionScreenState extends State<SessionScreen> {
 
   Map<String, dynamic>? _sessionResult;
 
+  // Índice de confiabilidad: por debajo de este valor (%) se avisa al
+  // usuario y se recomienda reintentar el ejercicio.
+  static const double _lowReliabilityThreshold = 50;
+
+  // Repeticiones con baja confiabilidad: {'rep': int, 'pct': double}.
+  final List<Map<String, dynamic>> _lowReliabilityReps = [];
+
+  bool _restarting = false;
+
+  // Cambia en cada reinicio, para ignorar respuestas de la ejecución anterior.
+  int _runId = 0;
+
   @override
 
   void initState() {
@@ -135,6 +150,10 @@ class _SessionScreenState extends State<SessionScreen> {
       _dipHistory.clear();
       _lastRecordedTimestamp = null;
       _repetitions = widget.repetitions;
+      _sessionResult = null;
+      _lowReliabilityReps.clear();
+      _restarting = false;
+      _runId++;
     }
   }
 
@@ -284,6 +303,8 @@ class _SessionScreenState extends State<SessionScreen> {
       _pipHistory.clear();
       _dipHistory.clear();
       _lastRecordedTimestamp = null;
+      _sessionResult = null;
+      _lowReliabilityReps.clear();
     });
 
     _startCapture();
@@ -326,6 +347,8 @@ class _SessionScreenState extends State<SessionScreen> {
 
     if (!mounted) return;
 
+    final runId = _runId;
+
     final isLastPhase =
         _currentPhaseIndex >= widget.exercise.phases.length - 1;
     final isLastRepetition = _currentRepetition >= _repetitions;
@@ -341,8 +364,15 @@ class _SessionScreenState extends State<SessionScreen> {
 
       _stopCapture();
 
-      await _signal('/rehabilitation/next-repetition');
+      await _endRepetition();
+      if (runId != _runId) return;
+
       await _finishPythonSession();
+      if (!mounted || runId != _runId) return;
+
+      if (_lowReliabilityReps.isNotEmpty) {
+        await _showLowReliabilityDialog();
+      }
 
       return;
     }
@@ -365,17 +395,153 @@ class _SessionScreenState extends State<SessionScreen> {
       await _signal('/rehabilitation/next-positioning');
     }
     if (isLastPhase) {
-      await _signal('/rehabilitation/next-repetition');
+      await _endRepetition();
     }
+    if (!mounted || runId != _runId) return;
     _startPhaseTimer();
   }
 
-  Future<void> _signal(String path) async {
+  Future<Map<String, dynamic>?> _signal(String path) async {
     try {
-      await request(path, method: 'POST');
+      return await request(path, method: 'POST');
     } catch (e) {
       debugPrint('Error enviando $path: $e');
+      return null;
     }
+  }
+
+  // =====================================================
+  // ÍNDICE DE CONFIABILIDAD POR REPETICIÓN
+  // =====================================================
+
+  // Termina la repetición en Python y revisa su confiabilidad
+  // (Python solo cuenta los 4 s centrales de la ejecución).
+  Future<void> _endRepetition() async {
+    final runId = _runId;
+    final response = await _signal('/rehabilitation/next-repetition');
+
+    if (!mounted || runId != _runId || response == null) return;
+
+    final reliability = response['reliability'];
+    if (reliability is! Map) return;
+
+    final pct = (reliability['reliability_pct'] as num?)?.toDouble();
+    final rep = (response['repetition'] as num?)?.toInt();
+
+    if (rep == null) return;
+
+    // Sin datos: muy pocos cuadros con el gesto reconocido (mano fuera
+    // de cámara, gesto dudoso...). También se recomienda reintentar.
+    final warnings = reliability['warnings'] is List
+        ? (reliability['warnings'] as List).map((w) => w.toString())
+        : const <String>[];
+    final noData =
+        pct == null && warnings.contains('pocos_cuadros_reconocidos');
+
+    if (!noData && (pct == null || pct >= _lowReliabilityThreshold)) {
+      return;
+    }
+
+    setState(() {
+      _lowReliabilityReps.add({'rep': rep, 'pct': pct});
+    });
+  }
+
+  String get _lowReliabilityDetail => _lowReliabilityReps.map((r) {
+        final pct = r['pct'] as double?;
+        final value =
+            pct == null ? 'sin datos' : '${pct.toStringAsFixed(0)} %';
+        return 'repetición ${r['rep']} ($value)';
+      }).join(', ');
+
+  Future<void> _showLowReliabilityDialog() async {
+    final restart = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        icon: const Icon(
+          Icons.warning_amber_rounded,
+          color: Colors.orange,
+          size: 40,
+        ),
+        title: const Text('Baja confiabilidad'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Se recomienda reintentar el ejercicio, ya que no se '
+              'reconoció el gesto indicado.',
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'Con baja confiabilidad: $_lowReliabilityDetail.',
+              style: TextStyle(color: Colors.grey.shade700, fontSize: 13),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Ignorar y continuar'),
+          ),
+          ElevatedButton.icon(
+            onPressed: () => Navigator.of(context).pop(true),
+            icon: const Icon(Icons.restart_alt),
+            label: const Text('Reiniciar ejercicio'),
+            style: _primaryButtonStyle(),
+          ),
+        ],
+      ),
+    );
+
+    if (restart == true) {
+      await _restartExercise();
+    }
+  }
+
+  // =====================================================
+  // REINICIAR EJERCICIO
+  // =====================================================
+
+  // Descarta todo lo medido en este ejercicio y lo vuelve a empezar
+  // desde el posicionamiento inicial.
+  Future<void> _restartExercise() async {
+    if (!_started || _restarting) return;
+
+    _runId++;
+    _phaseTimer?.cancel();
+    _phaseTimer = null;
+    _stopCapture();
+
+    setState(() {
+      _restarting = true;
+      _paused = false;
+    });
+
+    // Detiene la sesión de Python sin calcular resultados.
+    await _signal('/webcam/stop');
+
+    // Borra el resultado si ya se había guardado.
+    await widget.onRestartExercise?.call();
+
+    if (!mounted) return;
+
+    setState(() {
+      _restarting = false;
+      _started = false;
+      _completed = false;
+      _stopped = false;
+      _sessionResult = null;
+      _lowReliabilityReps.clear();
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Ejercicio reiniciado: se descartaron los datos anteriores.'),
+      ),
+    );
+
+    _startExercise();
   }
 
   void _startCapture() {
@@ -1212,6 +1378,11 @@ class _SessionScreenState extends State<SessionScreen> {
 
 
 
+        if (_lowReliabilityReps.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          _buildLowReliabilityWarning(),
+        ],
+
         const SizedBox(height: 20),
 
         const SizedBox(height: 18),
@@ -1225,6 +1396,54 @@ class _SessionScreenState extends State<SessionScreen> {
   }
 
 
+
+  // =====================================================
+  // AVISO DE BAJA CONFIABILIDAD
+  // =====================================================
+
+  Widget _buildLowReliabilityWarning() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.orange.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.orange.shade300),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.warning_amber_rounded, color: Colors.orange.shade800),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Baja confiabilidad',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: Colors.orange.shade900,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'Se recomienda reintentar el ejercicio, ya que no se '
+                  'reconoció el gesto indicado.',
+                  style: TextStyle(fontSize: 13, color: darkColor),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'En: $_lowReliabilityDetail',
+                  style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   // =====================================================
 
@@ -2193,6 +2412,37 @@ class _SessionScreenState extends State<SessionScreen> {
                 style: OutlinedButton.styleFrom(
 
                   foregroundColor: Colors.red,
+
+                ),
+
+              ),
+
+            ),
+
+
+
+            const SizedBox(width: 8),
+
+
+
+            // Descarta los datos de este ejercicio y lo vuelve a medir.
+            Expanded(
+
+              child: OutlinedButton.icon(
+
+                onPressed: _restarting ? null : _restartExercise,
+
+                icon: const Icon(Icons.restart_alt),
+
+                label: Text(
+                  _restarting ? 'Reiniciando...' : 'Reiniciar ejercicio',
+                ),
+
+                style: OutlinedButton.styleFrom(
+
+                  foregroundColor: _lowReliabilityReps.isNotEmpty
+                      ? Colors.orange.shade800
+                      : null,
 
                 ),
 

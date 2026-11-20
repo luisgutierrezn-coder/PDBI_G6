@@ -352,6 +352,18 @@ class DatabaseService {
     });
   }
 
+  // Borra el resultado de un ejercicio (por ejemplo, al pulsar
+  // "Reiniciar ejercicio" para repetir la medición).
+  Future<int> deleteExerciseSession(int id) async {
+    final db = await database;
+
+    return await db.delete(
+      'sessions',
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
   Future<List<Map<String, dynamic>>> getRealSessions(
     int patientId,
   ) async {
