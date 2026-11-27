@@ -1,0 +1,6 @@
+numpy
+pandas
+scipy
+# solo para grabar la mano con la cámara (grabar_mano.py, servicio_mano.py):
+mediapipe
+opencv-python
