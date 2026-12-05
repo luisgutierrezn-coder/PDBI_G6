@@ -1,0 +1,5 @@
+IP cameras:
+main: 
+  10.187.32.24
+secondary: 
+  10.187.32.136
