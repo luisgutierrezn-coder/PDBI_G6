@@ -1,4 +1,5 @@
 
+import '../theme/app_theme.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -464,6 +465,41 @@ class _DeviceScreenState extends State<DeviceScreen> {
 
     _mensaje(r['success'] == true ? '$nombre conectada.' : _error(r));
     await _actualizarPlacas();
+  }
+
+  // Si la búsqueda no la encuentra: la IP sale en el monitor serie ("red,<ip>,8766,...").
+  Future<void> _conectarPorIp() async {
+    final controller = TextEditingController();
+
+    final ip = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Conectar por IP'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: 'IP de la placa',
+            hintText: '10.187.32.136',
+          ),
+          onSubmitted: (v) => Navigator.pop(dialogContext, v.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, controller.text.trim()),
+            child: const Text('Conectar'),
+          ),
+        ],
+      ),
+    );
+
+    // El controller no se libera aquí: el diálogo todavía lo usa mientras se cierra
+    if (ip == null || ip.isEmpty) return;
+    await _conectarPlaca({'ip': ip, 'nombre': ip});
   }
 
   Future<void> _desconectarPlaca(String ip) async {
@@ -973,6 +1009,11 @@ class _DeviceScreenState extends State<DeviceScreen> {
                   : const Icon(Icons.wifi_find),
               label: const Text('Buscar en la red'),
             ),
+            TextButton.icon(
+              onPressed: _serverOnline ? _conectarPorIp : null,
+              icon: const Icon(Icons.lan),
+              label: const Text('Conectar por IP'),
+            ),
           ],
         ),
         const Text(
@@ -1078,9 +1119,9 @@ class _DeviceScreenState extends State<DeviceScreen> {
               const SizedBox(height: 8),
               Text(
                 valores,
-                style: const TextStyle(
+                style: TextStyle(
                   fontWeight: FontWeight.bold,
-                  color: Color(0xFF243F60),
+                  color: adaptar(const Color(0xFF243F60)),
                 ),
               ),
               if (sueltos is num && sueltos > 0)

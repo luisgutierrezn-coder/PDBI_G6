@@ -29,6 +29,9 @@ class Camera:
         Puede ser un índice (0) o una URL (http://.../stream).
         """
         self.stop()
+        # "0", "1"... = webcam de la laptop (índice), para probar sin placas
+        if isinstance(source, str) and source.strip().isdigit():
+            source = int(source)
         self.source = source
 
         print(f"[{self.camera_id}] Fuente configurada: {source}")
@@ -119,9 +122,12 @@ class Camera:
 
             self.connected = True
             self.running = True
+            # Cada captura tiene su número: si un hilo viejo todavía esperaba un cuadro, termina solo
+            self._generacion = getattr(self, "_generacion", 0) + 1
 
             self.thread = threading.Thread(
                 target=self._capture_loop,
+                args=(self._generacion,),
                 daemon=True
             )
             self.thread.start()
@@ -141,12 +147,14 @@ class Camera:
             return False
 
 
-    def _capture_loop(self):
-        while self.running:
-            if self.cap is None:
+    def _capture_loop(self, generacion=None):
+        cap = self.cap
+
+        while self.running and (generacion is None or generacion == self._generacion):
+            if cap is None:
                 break
 
-            ret, frame = self.cap.read()
+            ret, frame = cap.read()
 
             if not ret or frame is None:
                 time.sleep(0.01)
@@ -155,6 +163,12 @@ class Camera:
             with self.lock:
                 self.frame = frame
                 self.frame_count += 1
+
+        # Solo este hilo libera la cámara, cuando ya no está dentro de read(). Antes stop() la liberaba
+        # desde otro hilo si read() seguía esperando un cuadro (video por Wi-Fi lento) y eso tumbaba
+        # todo el servidor sin mensaje de error (código de salida 3) al terminar una sesión con la S3.
+        if cap is not None:
+            cap.release()
 
     # ------------------------------------------
     # OBTENER IMÁGENES
@@ -196,14 +210,19 @@ class Camera:
         self.running = False
 
         if self.thread is not None:
-            self.thread.join(timeout=2)
+            # El hilo de captura libera la cámara al salir (ver _capture_loop); aquí solo se espera.
+            self.thread.join(timeout=5)
 
-        if self.cap is not None:
-            self.cap.release()
-            self.cap = None
+            if self.thread.is_alive():
+                print(f"[{self.camera_id}] La lectura sigue esperando un cuadro: "
+                      "la cámara se libera sola cuando termine.")
 
-        if self.thread is not None:
             self.thread = None
+
+        elif self.cap is not None:
+            self.cap.release()
+
+        self.cap = None
 
         self.connected = False
 

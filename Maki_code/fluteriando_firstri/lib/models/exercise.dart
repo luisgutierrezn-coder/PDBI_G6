@@ -17,11 +17,14 @@ class Exercise {
   final String name;
   final String description;
   final List<ExercisePhase> phases;
+  // Se muestra solo antes de "Iniciar ejercicio"; durante el ejercicio, la imagen de cada fase
+  final String? gif;
 
   const Exercise({
     required this.id,
     required this.name,
     required this.description,
     required this.phases,
+    this.gif,
   });
 }

@@ -1,6 +1,7 @@
 
 // ignore_for_file: unused_local_variable
 
+import '../theme/app_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:fl_chart/fl_chart.dart';
 import '../services/database_service.dart';
@@ -62,6 +63,9 @@ class _ProgressScreenState extends State<ProgressScreen> {
   // Controla si el historial reciente está desplegado
   bool _recentSessionsExpanded = false;
 
+  // Qué parte del progreso se ve: 'movimiento' (cámara) o 'emg'
+  String _vista = 'movimiento';
+
   bool _isLoading = false;
   String? _errorMessage;
 
@@ -75,6 +79,10 @@ class _ProgressScreenState extends State<ProgressScreen> {
   Map<String, dynamic>? _emg;
   String? _errorEmg;
   List<Map<String, dynamic>> _calibraciones = [];
+
+  // Movimiento de la mano (cámara) frente a la línea base
+  Map<String, dynamic>? _camara;
+  String? _errorCamara;
 
 
   String get patientName {
@@ -201,6 +209,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
       });
 
       _cargarEmg();
+      _cargarCamara();
     } catch (e) {
       if (!mounted) return;
 
@@ -237,7 +246,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
     // Sin sesiones registradas
     if (data.isEmpty && realSessions.isEmpty) {
       return Scaffold(
-        backgroundColor: const Color(0xFFF5F7FA),
+        backgroundColor: adaptar(const Color(0xFFF5F7FA)),
         body: Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -379,7 +388,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
         compensatoryValues.isNotEmpty;
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF5F7FA),
+      backgroundColor: adaptar(const Color(0xFFF5F7FA)),
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
@@ -400,7 +409,26 @@ class _ProgressScreenState extends State<ProgressScreen> {
                     const SizedBox(height: 24),
                   ],
 
-                  
+                  Center(
+                    child: SegmentedButton<String>(
+                      segments: const [
+                        ButtonSegment(
+                          value: 'movimiento',
+                          icon: Icon(Icons.back_hand_outlined),
+                          label: Text('Movimiento (cámara)'),
+                        ),
+                        ButtonSegment(
+                          value: 'emg',
+                          icon: Icon(Icons.monitor_heart_outlined),
+                          label: Text('Actividad muscular (EMG)'),
+                        ),
+                      ],
+                      selected: {_vista},
+                      onSelectionChanged: (v) => setState(() => _vista = v.first),
+                    ),
+                  ),
+
+                  if (_vista == 'movimiento') ...[
                   if (hasFullFistData) ...[
                     const SizedBox(height: 24),
 
@@ -541,12 +569,23 @@ class _ProgressScreenState extends State<ProgressScreen> {
                   ],
 
                   // ==========================================
+                  // MOVIMIENTO DE LA MANO (CÁMARA) CON FRANJA
+                  // ==========================================
+
+                  if (_camara != null || _errorCamara != null) ...[
+                    const SizedBox(height: 32),
+                    ..._buildCamaraSection(),
+                  ],
+                  ],
+
+                  // ==========================================
                   // ACTIVIDAD MUSCULAR (EMG)
                   // ==========================================
 
-                  if (_emg != null ||
-                      _errorEmg != null ||
-                      _calibraciones.isNotEmpty) ...[
+                  if (_vista == 'emg' &&
+                      (_emg != null ||
+                          _errorEmg != null ||
+                          _calibraciones.isNotEmpty)) ...[
                     const SizedBox(height: 32),
                     ..._buildEmgSection(),
                   ],
@@ -887,7 +926,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: adaptar(Colors.white),
         borderRadius: BorderRadius.circular(16),
         boxShadow: [
           BoxShadow(
@@ -913,13 +952,13 @@ class _ProgressScreenState extends State<ProgressScreen> {
               padding: const EdgeInsets.symmetric(vertical: 4),
               child: Row(
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Text(
                       'Últimas sesiones',
                       style: TextStyle(
                         fontSize: 19,
                         fontWeight: FontWeight.bold,
-                        color: Color(0xFF243447),
+                        color: adaptar(const Color(0xFF243447)),
                       ),
                     ),
                   ),
@@ -938,7 +977,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
                     _recentSessionsExpanded
                         ? Icons.keyboard_arrow_up
                         : Icons.keyboard_arrow_down,
-                    color: const Color(0xFF243F60),
+                    color: adaptar(const Color(0xFF243F60)),
                     size: 28,
                   ),
                 ],
@@ -1077,7 +1116,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: const Color(0xFFD5DFEA),
+          color: adaptar(const Color(0xFFD5DFEA)),
         ),
       ),
       child: Column(
@@ -1085,26 +1124,26 @@ class _ProgressScreenState extends State<ProgressScreen> {
         children: [
           Row(
             children: [
-              const Icon(
+              Icon(
                 Icons.event_note,
-                color: Color(0xFF243F60),
+                color: adaptar(const Color(0xFF243F60)),
               ),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
                   'Sesión $number',
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 17,
                     fontWeight: FontWeight.bold,
-                    color: Color(0xFF243447),
+                    color: adaptar(const Color(0xFF243447)),
                   ),
                 ),
               ),
               Text(
                 _formatDate(group.date, withTime: true),
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 13,
-                  color: Color(0xFF555555),
+                  color: adaptar(const Color(0xFF555555)),
                 ),
               ),
             ],
@@ -1188,10 +1227,10 @@ class _ProgressScreenState extends State<ProgressScreen> {
       margin: const EdgeInsets.only(bottom: 16),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: const Color(0xFFF5F7FA),
+        color: adaptar(const Color(0xFFF5F7FA)),
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
-          color: const Color(0xFFE2E8F0),
+          color: adaptar(const Color(0xFFE2E8F0)),
         ),
       ),
       child: Column(
@@ -1209,10 +1248,10 @@ class _ProgressScreenState extends State<ProgressScreen> {
               Expanded(
                 child: Text(
                   exerciseName,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.bold,
-                    color: Color(0xFF243447),
+                    color: adaptar(const Color(0xFF243447)),
                   ),
                 ),
               ),
@@ -1252,11 +1291,11 @@ class _ProgressScreenState extends State<ProgressScreen> {
           if (exercise == 'full_fist') ...[
             const SizedBox(height: 16),
 
-            const Text(
+            Text(
               'Movilidad de los dedos',
               style: TextStyle(
                 fontWeight: FontWeight.bold,
-                color: Color(0xFF243447),
+                color: adaptar(const Color(0xFF243447)),
               ),
             ),
 
@@ -1283,11 +1322,11 @@ class _ProgressScreenState extends State<ProgressScreen> {
 
             const SizedBox(height: 14),
 
-            const Text(
+            Text(
               'Excursión por dedo',
               style: TextStyle(
                 fontWeight: FontWeight.bold,
-                color: Color(0xFF243447),
+                color: adaptar(const Color(0xFF243447)),
               ),
             ),
 
@@ -1360,12 +1399,12 @@ class _ProgressScreenState extends State<ProgressScreen> {
 
       Row(
         children: [
-          const Expanded(
+          Expanded(
             child: Text(
               'Confiabilidad del ejercicio',
               style: TextStyle(
                 fontWeight: FontWeight.bold,
-                color: Color(0xFF243447),
+                color: adaptar(const Color(0xFF243447)),
               ),
             ),
           ),
@@ -1420,9 +1459,9 @@ class _ProgressScreenState extends State<ProgressScreen> {
               Expanded(
                 child: Text(
                   warningTexts[warning] ?? warning,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 12,
-                    color: Color(0xFF555555),
+                    color: adaptar(const Color(0xFF555555)),
                   ),
                 ),
               ),
@@ -1453,10 +1492,10 @@ class _ProgressScreenState extends State<ProgressScreen> {
 
         Text(
           value,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 16,
             fontWeight: FontWeight.bold,
-            color: Color(0xFF243F60),
+            color: adaptar(const Color(0xFF243F60)),
           ),
         ),
       ],
@@ -1500,9 +1539,9 @@ class _ProgressScreenState extends State<ProgressScreen> {
           children: [
             Text(
               entry.value,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 13,
-                color: Color(0xFF555555),
+                color: adaptar(const Color(0xFF555555)),
               ),
             ),
 
@@ -1510,9 +1549,9 @@ class _ProgressScreenState extends State<ProgressScreen> {
               degrees != null
                   ? '${degrees.toStringAsFixed(2)}°'
                   : '--',
-              style: const TextStyle(
+              style: TextStyle(
                 fontWeight: FontWeight.bold,
-                color: Color(0xFF243F60),
+                color: adaptar(const Color(0xFF243F60)),
               ),
             ),
           ],
@@ -1529,17 +1568,17 @@ class _ProgressScreenState extends State<ProgressScreen> {
       width: double.infinity,
       padding: const EdgeInsets.all(22),
       decoration: BoxDecoration(
-        color: const Color(0xFF243F60),
+        color: adaptar(const Color(0xFF243F60)),
         borderRadius: BorderRadius.circular(16),
       ),
       child: Row(
         children: [
-          const CircleAvatar(
+          CircleAvatar(
             radius: 28,
             backgroundColor: Colors.white,
             child: Icon(
               Icons.person,
-              color: Color(0xFF243F60),
+              color: adaptar(const Color(0xFF243F60)),
               size: 32,
             ),
           ),
@@ -1627,7 +1666,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
       width: double.infinity,
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: adaptar(Colors.white),
         borderRadius: BorderRadius.circular(16),
         boxShadow: [
           BoxShadow(
@@ -1645,10 +1684,10 @@ class _ProgressScreenState extends State<ProgressScreen> {
               Expanded(
                 child: Text(
                   title,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 17,
                     fontWeight: FontWeight.bold,
-                    color: Color(0xFF243447),
+                    color: adaptar(const Color(0xFF243447)),
                   ),
                 ),
               ),
@@ -1702,9 +1741,9 @@ class _ProgressScreenState extends State<ProgressScreen> {
                     const SizedBox(width: 5),
                     Text(
                       series.name,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 11,
-                        color: Color(0xFF555555),
+                        color: adaptar(const Color(0xFF555555)),
                       ),
                     ),
                   ],
@@ -1897,21 +1936,36 @@ class _ProgressScreenState extends State<ProgressScreen> {
   Future<void> _cargarEmg() async {
     final grupos = _sessionGroups();
 
+    // Por sesión: el EMG de cada ejercicio (también los no disponibles, para que el servidor explique por qué)
+    // y la calibración guardada de esa sesión, de donde sale la fuerza máxima de cada músculo.
     final sesiones = grupos.map((grupo) {
-      return grupo.exercises
+      final ejercicios = grupo.exercises
           .map((row) {
             try {
               final decoded = jsonDecode(row['result_json'] as String);
               final emg = decoded is Map ? decoded['emg'] : null;
-              return emg is Map && emg['disponible'] == true
-                  ? Map<String, dynamic>.from(emg)
-                  : null;
+              return emg is Map ? Map<String, dynamic>.from(emg) : null;
             } catch (_) {
               return null;
             }
           })
           .whereType<Map<String, dynamic>>()
           .toList();
+
+      final calibracion = <String, dynamic>{
+        for (final c in _calibraciones)
+          if (grupo.therapyId != null && c['therapy_session_id'] == grupo.therapyId)
+            c['channel'] as String: {
+              'reposo_mv': c['rest_mv'],
+              'mvc_mv': c['mvc_mv'],
+            },
+      };
+
+      if (calibracion.isNotEmpty) {
+        ejercicios.add({'calibracion_sesion': calibracion});
+      }
+
+      return ejercicios;
     }).toList();
 
     if (!sesiones.any((s) => s.isNotEmpty)) {
@@ -1936,15 +1990,155 @@ class _ProgressScreenState extends State<ProgressScreen> {
     });
   }
 
+  // --------------------------------------------------
+  // MOVIMIENTO DE LA MANO (CÁMARA)
+  // --------------------------------------------------
+
+  Future<void> _cargarCamara() async {
+    final grupos = _sessionGroups();
+
+    // Por sesión, el resultado guardado de cada ejercicio (resumen y repeticiones de la cámara)
+    final sesiones = grupos.map((grupo) {
+      return grupo.exercises
+          .map((row) {
+            try {
+              final decoded = jsonDecode(row['result_json'] as String);
+              if (decoded is! Map) return null;
+              return <String, dynamic>{
+                'exercise': decoded['exercise'] ?? row['exercise'],
+                'summary': decoded['summary'],
+                'repetitions': decoded['repetitions'],
+              };
+            } catch (_) {
+              return null;
+            }
+          })
+          .whereType<Map<String, dynamic>>()
+          .toList();
+    }).toList();
+
+    if (!sesiones.any((s) => s.isNotEmpty)) {
+      if (mounted) {
+        setState(() {
+          _camara = null;
+          _errorCamara = null;
+        });
+      }
+      return;
+    }
+
+    final r = await DeviceService().progresoCamara(sesiones);
+
+    if (!mounted) return;
+
+    setState(() {
+      _camara = r['success'] == true ? r : null;
+      _errorCamara = r['success'] == true
+          ? null
+          : 'No se pudo calcular la evolución de la cámara. ¿Está abierto el servidor Python?';
+    });
+  }
+
+  List<Widget> _buildCamaraSection() {
+    final fechas = _sessionGroups().map((g) => g.date).toList();
+    final widgets = <Widget>[
+      Text(
+        'Movimiento de la mano (cámara)',
+        style: TextStyle(
+          fontSize: 20,
+          fontWeight: FontWeight.bold,
+          color: adaptar(const Color(0xFF243447)),
+        ),
+      ),
+      const SizedBox(height: 4),
+      const Text(
+        'Línea base: sus 3 primeras sesiones. La franja sombreada es la variación normal: un punto dentro '
+        'no se distingue del ruido. Su ancho todavía es provisional (falta medirlo en sanos en días '
+        'distintos). La interpretación es del terapeuta.',
+        style: TextStyle(fontSize: 12, color: Colors.grey),
+      ),
+    ];
+
+    if (_errorCamara != null) {
+      widgets.addAll([
+        const SizedBox(height: 8),
+        Text(_errorCamara!, style: const TextStyle(color: Colors.red)),
+      ]);
+    }
+
+    final indicadores = _camara?['indicadores'];
+
+    if (indicadores is Map) {
+      const colores = [
+        Color(0xFF5B8C5A),
+        Color(0xFF3978B8),
+        Color(0xFFE39A43),
+        Color(0xFF8E6BBE),
+        Color(0xFFD66B83),
+        Color(0xFF27A69A),
+      ];
+      var i = 0;
+
+      for (final entry in indicadores.entries) {
+        final ind = Map<String, dynamic>.from(entry.value as Map);
+        final serie = (ind['serie'] as List)
+            .map((v) => v is num ? v.toDouble() : null)
+            .toList();
+        final valores = serie.whereType<double>().toList();
+
+        if (valores.isEmpty) continue;
+
+        final franja = ind['franja'] is List
+            ? (ind['franja'] as List).map((v) => (v as num).toDouble()).toList()
+            : null;
+        final maximo = [...valores, ...?franja].reduce((a, b) => a > b ? a : b);
+        final color = colores[i++ % colores.length];
+
+        widgets.addAll([
+          const SizedBox(height: 16),
+          _buildChartCard(
+            title: ind['nombre'].toString(),
+            subtitle: _subtituloIndicador(ind),
+            unit: ind['unidad'].toString(),
+            color: color,
+            minY: 0,
+            maxY: maximo > 0 ? maximo * 1.2 : 1,
+            data: [
+              _ChartSeries(
+                name: ind['nombre'].toString(),
+                color: color,
+                values: serie,
+              ),
+            ],
+            dates: fechas,
+            franja: franja,
+            badge: _chipEstado(
+              ind['estado'].toString(),
+              ind['cambio']?.toString(),
+            ),
+          ),
+        ]);
+      }
+    }
+
+    return widgets;
+  }
+
+  // Contexto de cada gráfica: qué mide y de dónde sale su franja (sin decir si es bueno o malo)
+  String _subtituloIndicador(Map<String, dynamic> ind) {
+    final ayuda = (ind['ayuda'] ?? '').toString();
+    final margen = ind['margen_origen'] != null
+        ? 'Franja: ${ind['margen_origen']}.'
+        : 'Comparado con su línea base.';
+    return ayuda.isEmpty ? margen : '$ayuda $margen';
+  }
+
+  // Estados neutros: MaKi no dice "mejora" ni "retroceso"; eso lo decide el terapeuta
   Color _colorEstado(String estado) {
-    return switch (estado) {
-      'mejora' => Colors.green.shade700,
-      'posible mejora' => Colors.green.shade400,
-      'retroceso' => Colors.red.shade700,
-      'posible retroceso' => Colors.orange.shade700,
-      'subió' || 'bajó' => const Color(0xFF3978B8),
-      _ => Colors.grey.shade600,
-    };
+    if (estado.startsWith('por encima') || estado.startsWith('por debajo')) {
+      return const Color(0xFF3978B8);
+    }
+    return adaptar(Colors.grey.shade600);
   }
 
   Widget _chipEstado(String estado, String? cambio) {
@@ -1971,33 +2165,58 @@ class _ProgressScreenState extends State<ProgressScreen> {
     final grupos = _sessionGroups();
     final fechas = grupos.map((g) => g.date).toList();
     final widgets = <Widget>[
-      const Text(
+      Text(
         'Actividad muscular (EMG)',
         style: TextStyle(
           fontSize: 20,
           fontWeight: FontWeight.bold,
-          color: Color(0xFF243447),
+          color: adaptar(const Color(0xFF243447)),
         ),
       ),
     ];
 
     final emg = _emg;
+    final detalles = <Widget>[];
 
     if (emg != null) {
-      final nivel = switch (emg['nivel']) {
-        'bajo' => 'bajo: activar más el músculo cuenta como mejora',
-        'medio_alto' => 'medio-alto: la activación solo se informa; lo que decide es la eficiencia',
-        _ => 'sin datos suficientes',
-      };
-
       widgets.addAll([
         const SizedBox(height: 4),
-        Text(
-          'Nivel del paciente $nivel (${emg['nivel_por_que']}). '
-          'Línea base: sus 3 primeras sesiones con EMG. La franja verde es la variación normal.',
-          style: const TextStyle(fontSize: 12, color: Colors.grey),
+        const Text(
+          'Línea base: sus 3 primeras sesiones con señal buena. La franja sombreada es la variación normal '
+          'entre días: un punto dentro no se distingue del ruido. MaKi no califica el resultado; '
+          'la interpretación es del terapeuta.',
+          style: TextStyle(fontSize: 12, color: Colors.grey),
         ),
       ]);
+
+      // Avisos por sesión (señal débil, electrodo que faltó): van al final, plegados en "Detalles"
+      final avisos = emg['avisos'];
+      if (avisos is List) {
+        for (var n = 0; n < avisos.length && n < grupos.length; n++) {
+          final lista = avisos[n];
+          if (lista is! List || lista.isEmpty) continue;
+          final fecha = grupos[n].date;
+          for (final aviso in lista) {
+            detalles.addAll([
+              const SizedBox(height: 6),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.warning_amber_rounded, size: 16, color: Colors.orange.shade700),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Sesión ${n + 1} (${fecha.day}/${fecha.month} '
+                      '${fecha.hour.toString().padLeft(2, '0')}:${fecha.minute.toString().padLeft(2, '0')}): $aviso',
+                      style: TextStyle(fontSize: 12, color: Colors.orange.shade800),
+                    ),
+                  ),
+                ],
+              ),
+            ]);
+          }
+        }
+      }
     }
 
     if (_errorEmg != null) {
@@ -2007,51 +2226,8 @@ class _ProgressScreenState extends State<ProgressScreen> {
       ]);
     }
 
-    // Esfuerzo máximo de cada calibración, por músculo
-    if (_calibraciones.isNotEmpty) {
-      const colores = {
-        'flexores': Color(0xFF3978B8),
-        'extensores': Color(0xFF27A69A),
-        'muneca': Color(0xFFE39A43),
-      };
-      final canales = _calibraciones.map((c) => c['channel'] as String).toSet().toList();
-      final porSesion = <int, Map<String, double>>{};
-
-      for (final c in _calibraciones) {
-        final id = c['therapy_session_id'] as int?;
-        final mvc = (c['mvc_mv'] as num?)?.toDouble();
-        if (id != null && mvc != null) {
-          porSesion.putIfAbsent(id, () => {})[c['channel'] as String] = mvc;
-        }
-      }
-
-      final series = canales.map((canal) {
-        return _ChartSeries(
-          name: canal == 'muneca' ? 'pinza' : canal,
-          color: colores[canal] ?? const Color(0xFF8E6BBE),
-          values: grupos.map((g) => porSesion[g.therapyId]?[canal]).toList(),
-        );
-      }).toList();
-
-      final valores = series.expand((s) => s.values).whereType<double>().toList();
-
-      if (valores.isNotEmpty) {
-        final maximo = valores.reduce((a, b) => a > b ? a : b);
-        widgets.addAll([
-          const SizedBox(height: 16),
-          _buildChartCard(
-            title: 'Esfuerzo máximo por músculo',
-            subtitle: 'MVC medido en la calibración de cada sesión.',
-            unit: 'mV',
-            color: series.first.color,
-            minY: 0,
-            maxY: maximo * 1.2,
-            data: series,
-            dates: fechas,
-          ),
-        ]);
-      }
-    }
+    // La fuerza máxima de cada músculo (la MVC de la calibración) ahora llega como indicador con franja,
+    // igual que los demás; antes había aquí una gráfica suelta sin línea base ni franja.
 
     final indicadores = emg?['indicadores'];
 
@@ -2084,9 +2260,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
           const SizedBox(height: 16),
           _buildChartCard(
             title: ind['nombre'].toString(),
-            subtitle: ind['margen_origen'] != null
-                ? 'Margen según ${ind['margen_origen']}.'
-                : 'Comparado con su línea base.',
+            subtitle: _subtituloIndicador(ind),
             unit: ind['unidad'].toString(),
             color: color,
             minY: 0,
@@ -2107,6 +2281,24 @@ class _ProgressScreenState extends State<ProgressScreen> {
           ),
         ]);
       }
+    }
+
+    if (detalles.isNotEmpty) {
+      widgets.addAll([
+        const SizedBox(height: 16),
+        Card(
+          clipBehavior: Clip.antiAlias,
+          child: ExpansionTile(
+            shape: const Border(),
+            leading: Icon(Icons.info_outline, color: Colors.orange.shade700),
+            title: Text('Detalles (${detalles.length ~/ 2} avisos)'),
+            subtitle: const Text('Sesiones o músculos que no se usaron en las gráficas, y por qué'),
+            childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            expandedCrossAxisAlignment: CrossAxisAlignment.start,
+            children: detalles,
+          ),
+        ),
+      ]);
     }
 
     return widgets;

@@ -1,6 +1,7 @@
 
 // ignore_for_file: unused_element
 
+import '../theme/app_theme.dart';
 import 'package:flutter/material.dart';
 import 'session_screen.dart';
 import 'calibration_screen.dart';
@@ -207,7 +208,7 @@ Map<String, dynamic>? _pythonResult;
           label,
           style: TextStyle(
             fontSize: 12,
-            color: Colors.grey.shade600,
+            color: adaptar(Colors.grey.shade600),
           ),
         ),
         const SizedBox(height: 4),
@@ -684,19 +685,19 @@ Map<String, dynamic>? _pythonResult;
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              Text(
                 'Nueva evaluación',
                 style: TextStyle(
                   fontSize: 26,
                   fontWeight: FontWeight.bold,
-                  color: Color(0xFF202A3C),
+                  color: adaptar(const Color(0xFF202A3C)),
                 ),
               ),
               const SizedBox(height: 8),
               Text(
                 'Configura los ejercicios que se realizarán durante la sesión.',
                 style: TextStyle(
-                  color: Colors.grey.shade600,
+                  color: adaptar(Colors.grey.shade600),
                 ),
               ),
               const SizedBox(height: 24),
@@ -705,19 +706,19 @@ Map<String, dynamic>? _pythonResult;
 
               const SizedBox(height: 28),
 
-              const Text(
+              Text(
                 'Seleccionar ejercicios',
                 style: TextStyle(
                   fontSize: 19,
                   fontWeight: FontWeight.bold,
-                  color: Color(0xFF202A3C),
+                  color: adaptar(const Color(0xFF202A3C)),
                 ),
               ),
               const SizedBox(height: 6),
               Text(
                 'Selecciona los ejercicios y configura sus repeticiones.',
                 style: TextStyle(
-                  color: Colors.grey.shade600,
+                  color: adaptar(Colors.grey.shade600),
                 ),
               ),
               const SizedBox(height: 14),
@@ -737,19 +738,19 @@ Map<String, dynamic>? _pythonResult;
               const SizedBox(height: 28),
 
               if (_selectedExercises.isNotEmpty) ...[
-                const Text(
+                Text(
                   'Orden de los ejercicios',
                   style: TextStyle(
                     fontSize: 19,
                     fontWeight: FontWeight.bold,
-                    color: Color(0xFF202A3C),
+                    color: adaptar(const Color(0xFF202A3C)),
                   ),
                 ),
                 const SizedBox(height: 6),
                 Text(
                   'Arrastra los ejercicios para cambiar el orden.',
                   style: TextStyle(
-                    color: Colors.grey.shade600,
+                    color: adaptar(Colors.grey.shade600),
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -767,7 +768,7 @@ Map<String, dynamic>? _pythonResult;
                       key: ValueKey(exercise.id),
                       child: ListTile(
                         leading: CircleAvatar(
-                          backgroundColor: const Color(0xFFE5ECFF),
+                          backgroundColor: adaptar(const Color(0xFFE5ECFF)),
                           child: Text(
                             '${index + 1}',
                             style: const TextStyle(
@@ -789,19 +790,19 @@ Map<String, dynamic>? _pythonResult;
 
               const SizedBox(height: 28),
 
-              const Text(
+              Text(
                 'Fuente de video',
                 style: TextStyle(
                   fontSize: 19,
                   fontWeight: FontWeight.bold,
-                  color: Color(0xFF202A3C),
+                  color: adaptar(const Color(0xFF202A3C)),
                 ),
               ),
               const SizedBox(height: 6),
               Text(
                 'Las Cámaras ESP deben estar configuradas en Dispositivos.',
                 style: TextStyle(
-                  color: Colors.grey.shade600,
+                  color: adaptar(Colors.grey.shade600),
                 ),
               ),
               const SizedBox(height: 12),
@@ -870,13 +871,13 @@ Map<String, dynamic>? _pythonResult;
 
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
-      color: selected ? const Color(0xFFEAF1FF) : Colors.white,
+      color: selected ? adaptar(const Color(0xFFEAF1FF)) : adaptar(Colors.white),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
         side: BorderSide(
           color: selected
               ? const Color(0xFF356AE6)
-              : const Color(0xFFE8ECF2),
+              : adaptar(const Color(0xFFE8ECF2)),
           width: selected ? 1.5 : 1,
         ),
       ),
@@ -912,7 +913,7 @@ Map<String, dynamic>? _pythonResult;
                       exercise.description,
                       style: TextStyle(
                         fontSize: 12,
-                        color: Colors.grey.shade600,
+                        color: adaptar(Colors.grey.shade600),
                       ),
                     ),
                   ],
@@ -926,7 +927,7 @@ Map<String, dynamic>? _pythonResult;
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8),
                 decoration: BoxDecoration(
-                  color: Colors.white,
+                  color: adaptar(Colors.white),
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(
                     color: const Color(0xFF356AE6),

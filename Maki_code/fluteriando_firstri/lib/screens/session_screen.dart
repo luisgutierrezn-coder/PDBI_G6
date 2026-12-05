@@ -1,3 +1,4 @@
+import '../theme/app_theme.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../models/patient.dart';
@@ -78,8 +79,8 @@ class SessionScreen extends StatefulWidget {
 
 class _SessionScreenState extends State<SessionScreen> {
   static const Color primaryColor = Color(0xFF356AE6);
-  static const Color darkColor = Color(0xFF202A3C);
-  static const Color backgroundColor = Color(0xFFF5F7FB);
+  static Color get darkColor => adaptar(const Color(0xFF202A3C));
+  static Color get backgroundColor => adaptar(const Color(0xFFF5F7FB));
 
   bool _panelOpen = false;
   bool _started = false;
@@ -87,6 +88,8 @@ class _SessionScreenState extends State<SessionScreen> {
   bool _completed = false;
   bool _stopped = false;
   bool _captureActive = false;
+  // Mientras la cámara se abre (el tiempo empieza cuando ya entrega imagen)
+  bool _preparando = false;
 
   late int _repetitions;
   int _currentRepetition = 1;
@@ -207,7 +210,7 @@ class _SessionScreenState extends State<SessionScreen> {
   // =====================================================
   // START PYTHON
   // =====================================================
-  Future<void> _startPythonSession() async {
+  Future<bool> _startPythonSession() async {
 
     try {
 
@@ -242,11 +245,14 @@ class _SessionScreenState extends State<SessionScreen> {
           ),
         );
       }
+
+      return response['success'] == true;
     } catch (e) {
 
       debugPrint(
         'Error iniciando sesión: $e',
       );
+      return false;
     }
   }
 
@@ -287,7 +293,7 @@ class _SessionScreenState extends State<SessionScreen> {
   // CONTROLES DEL EJERCICIO
   // =====================================================
 
-  void _startExercise() {
+  Future<void> _startExercise() async {
     if (_started || widget.exercise.phases.isEmpty) return;
 
     _phaseTimer?.cancel();
@@ -305,10 +311,31 @@ class _SessionScreenState extends State<SessionScreen> {
       _lastRecordedTimestamp = null;
       _sessionResult = null;
       _lowReliabilityReps.clear();
+      _preparando = true;
     });
 
+    final runId = _runId;
+
     _startCapture();
-    _startPythonSession();
+
+    // El tiempo empieza recién cuando la cámara ya entrega imagen
+    final iniciado = await _startPythonSession();
+    if (!mounted || runId != _runId) return;
+
+    setState(() {
+      _preparando = false;
+    });
+
+    if (_stopped) return;
+
+    if (!iniciado) {
+      _stopCapture();
+      setState(() {
+        _started = false;
+      });
+      return;
+    }
+
     _startPhaseTimer();
   }
 
@@ -320,7 +347,7 @@ class _SessionScreenState extends State<SessionScreen> {
   void _startPhaseTimer() {
     _phaseTimer?.cancel();
 
-    if (!_started || _paused || _completed || _stopped ||
+    if (!_started || _paused || _completed || _stopped || _preparando ||
         widget.exercise.phases.isEmpty) {
       return;
     }
@@ -458,6 +485,7 @@ class _SessionScreenState extends State<SessionScreen> {
     final restart = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
+        scrollable: true,
         icon: const Icon(
           Icons.warning_amber_rounded,
           color: Colors.orange,
@@ -475,7 +503,7 @@ class _SessionScreenState extends State<SessionScreen> {
             const SizedBox(height: 12),
             Text(
               'Con baja confiabilidad: $_lowReliabilityDetail.',
-              style: TextStyle(color: Colors.grey.shade700, fontSize: 13),
+              style: TextStyle(color: adaptar(Colors.grey.shade700), fontSize: 13),
             ),
           ],
         ),
@@ -916,7 +944,7 @@ class _SessionScreenState extends State<SessionScreen> {
 
             children: [
 
-              const Text(
+              Text(
 
                 'Sesión de rehabilitación',
 
@@ -940,7 +968,7 @@ class _SessionScreenState extends State<SessionScreen> {
 
                 style: TextStyle(
 
-                  color: Colors.grey.shade600,
+                  color: adaptar(Colors.grey.shade600),
 
                   fontSize: 14,
 
@@ -1067,7 +1095,12 @@ class _SessionScreenState extends State<SessionScreen> {
 
                 flex: 6,
 
-                child: _buildExerciseInformation(),
+                // Con scroll: el aviso de baja confiabilidad hacía que no cupiera en pantallas bajas
+                child: Center(
+                  child: SingleChildScrollView(
+                    child: _buildExerciseInformation(),
+                  ),
+                ),
 
               ),
 
@@ -1094,20 +1127,24 @@ class _SessionScreenState extends State<SessionScreen> {
 
 
   Widget _buildAnimation() {
+    final imagen = !_started && widget.exercise.gif != null
+        ? widget.exercise.gif!
+        : _currentExercisePhase.image;
+
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: const Color(0xFFEAF1FF),
+        color: adaptar(const Color(0xFFEAF1FF)),
         borderRadius: BorderRadius.circular(20),
       ),
       child: AnimatedSwitcher(
         duration: const Duration(milliseconds: 350),
         child: Image.asset(
-          _currentExercisePhase.image,
-          key: ValueKey(_currentExercisePhase.image),
+          imagen,
+          key: ValueKey(imagen),
           fit: BoxFit.contain,
           errorBuilder: (context, error, stackTrace) {
-            return const Column(
+            return Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Icon(
@@ -1175,7 +1212,7 @@ class _SessionScreenState extends State<SessionScreen> {
 
           style: TextStyle(
 
-            color: Colors.grey.shade600,
+            color: adaptar(Colors.grey.shade600),
 
             fontSize: 13,
 
@@ -1197,13 +1234,13 @@ class _SessionScreenState extends State<SessionScreen> {
 
           decoration: BoxDecoration(
 
-            color: Colors.white,
+            color: adaptar(Colors.white),
 
             borderRadius: BorderRadius.circular(16),
 
             border: Border.all(
 
-              color: const Color(0xFFE8ECF2),
+              color: adaptar(const Color(0xFFE8ECF2)),
 
             ),
 
@@ -1255,7 +1292,7 @@ class _SessionScreenState extends State<SessionScreen> {
 
                 _instructionText,
 
-                style: const TextStyle(
+                style: TextStyle(
 
                   fontSize: 17,
 
@@ -1281,11 +1318,13 @@ class _SessionScreenState extends State<SessionScreen> {
 
                   Text(
 
-                    _formatTime(_remainingSeconds),
+                    _preparando
+                        ? 'Abriendo cámara...'
+                        : _formatTime(_remainingSeconds),
 
-                    style: const TextStyle(
+                    style: TextStyle(
 
-                      fontSize: 34,
+                      fontSize: _preparando ? 20 : 34,
 
                       fontWeight: FontWeight.bold,
 
@@ -1311,7 +1350,7 @@ class _SessionScreenState extends State<SessionScreen> {
 
                       style: TextStyle(
 
-                        color: Colors.grey.shade600,
+                        color: adaptar(Colors.grey.shade600),
 
                       ),
 
@@ -1335,7 +1374,7 @@ class _SessionScreenState extends State<SessionScreen> {
 
                 style: TextStyle(
 
-                  color: Colors.grey.shade600,
+                  color: adaptar(Colors.grey.shade600),
 
                   fontSize: 12,
 
@@ -1427,7 +1466,7 @@ class _SessionScreenState extends State<SessionScreen> {
                   ),
                 ),
                 const SizedBox(height: 4),
-                const Text(
+                Text(
                   'Se recomienda reintentar el ejercicio, ya que no se '
                   'reconoció el gesto indicado.',
                   style: TextStyle(fontSize: 13, color: darkColor),
@@ -1435,7 +1474,7 @@ class _SessionScreenState extends State<SessionScreen> {
                 const SizedBox(height: 4),
                 Text(
                   'En: $_lowReliabilityDetail',
-                  style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                  style: TextStyle(fontSize: 12, color: adaptar(Colors.grey.shade700)),
                 ),
               ],
             ),
@@ -1495,7 +1534,7 @@ class _SessionScreenState extends State<SessionScreen> {
 
               style: TextStyle(
 
-                color: Colors.grey.shade700,
+                color: adaptar(Colors.grey.shade700),
 
                 fontSize: 12,
 
@@ -1523,7 +1562,7 @@ class _SessionScreenState extends State<SessionScreen> {
 
             minHeight: 8,
 
-            backgroundColor: const Color(0xFFE8ECF2),
+            backgroundColor: adaptar(const Color(0xFFE8ECF2)),
 
             color: primaryColor,
 
@@ -1565,13 +1604,13 @@ class _SessionScreenState extends State<SessionScreen> {
 
       decoration: BoxDecoration(
 
-        color: Colors.white,
+        color: adaptar(Colors.white),
 
         borderRadius: BorderRadius.circular(18),
 
         border: Border.all(
 
-          color: const Color(0xFFE8ECF2),
+          color: adaptar(const Color(0xFFE8ECF2)),
 
         ),
 
@@ -1585,7 +1624,9 @@ class _SessionScreenState extends State<SessionScreen> {
 
         children: [
 
-          const Text(
+          if (metrics.isNotEmpty) ...[
+
+          Text(
 
             'Mediciones',
 
@@ -1615,7 +1656,7 @@ class _SessionScreenState extends State<SessionScreen> {
 
               fontSize: 12,
 
-              color: Colors.grey.shade600,
+              color: adaptar(Colors.grey.shade600),
 
             ),
 
@@ -1625,7 +1666,7 @@ class _SessionScreenState extends State<SessionScreen> {
 
           const SizedBox(height: 16),
 
-
+          ],
 
           Expanded(
 
@@ -1637,11 +1678,7 @@ class _SessionScreenState extends State<SessionScreen> {
 
                 children: [
 
-                  if (metrics.isEmpty)
-
-                    _emptyMeasurements()
-
-                  else ...[
+                  if (metrics.isNotEmpty) ...[
 
                     ...metrics.map(_buildMetricBar),
 
@@ -1649,13 +1686,11 @@ class _SessionScreenState extends State<SessionScreen> {
 
                     _buildAngleChart(),
 
+                    const SizedBox(height: 20),
+
+                    const Divider(),
+
                   ],
-
-
-
-                  const SizedBox(height: 20),
-
-                  const Divider(),
 
 
 
@@ -1714,7 +1749,7 @@ class _SessionScreenState extends State<SessionScreen> {
                         'Disponible solo con Cámaras ESP.',
                         style: TextStyle(
                           fontSize: 11,
-                          color: Colors.grey.shade600,
+                          color: adaptar(Colors.grey.shade600),
                         ),
                       ),
                     ),
@@ -1987,7 +2022,7 @@ class _SessionScreenState extends State<SessionScreen> {
 
               minHeight: 11,
 
-              backgroundColor: const Color(0xFFE8ECF2),
+              backgroundColor: adaptar(const Color(0xFFE8ECF2)),
 
               color: primaryColor,
 
@@ -2249,38 +2284,6 @@ class _SessionScreenState extends State<SessionScreen> {
 
 
 
-  Widget _emptyMeasurements() {
-
-    return Container(
-
-      width: double.infinity,
-
-      padding: const EdgeInsets.all(20),
-
-      decoration: BoxDecoration(
-
-        color: backgroundColor,
-
-        borderRadius: BorderRadius.circular(12),
-
-      ),
-
-      child: const Text(
-
-        'Esperando datos del ejercicio...',
-
-        textAlign: TextAlign.center,
-
-        style: TextStyle(fontSize: 12),
-
-      ),
-
-    );
-
-  }
-
-
-
   // =====================================================
 
   // CONTROLES INFERIORES
@@ -2307,13 +2310,13 @@ class _SessionScreenState extends State<SessionScreen> {
 
       decoration: BoxDecoration(
 
-        color: Colors.white,
+        color: adaptar(Colors.white),
 
         borderRadius: BorderRadius.circular(16),
 
         border: Border.all(
 
-          color: const Color(0xFFE8ECF2),
+          color: adaptar(const Color(0xFFE8ECF2)),
 
         ),
 
@@ -2530,9 +2533,9 @@ class _SessionScreenState extends State<SessionScreen> {
 
       foregroundColor: Colors.white,
 
-      disabledBackgroundColor: Colors.grey.shade300,
+      disabledBackgroundColor: adaptar(Colors.grey.shade300),
 
-      disabledForegroundColor: Colors.grey.shade600,
+      disabledForegroundColor: adaptar(Colors.grey.shade600),
 
       padding: const EdgeInsets.symmetric(vertical: 16),
 

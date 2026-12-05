@@ -9,6 +9,11 @@ class Patient {
   final DateTime? fechaAcv;
   final String? manoAcv;
 
+  // null = en tratamiento; con fecha = tratamiento finalizado.
+  final DateTime? fechaFinTratamiento;
+
+  bool get tratamientoFinalizado => fechaFinTratamiento != null;
+
   Patient({
     this.id,
     required this.nombre,
@@ -17,6 +22,7 @@ class Patient {
     this.dni,
     this.fechaAcv,
     this.manoAcv,
+    this.fechaFinTratamiento,
   });
 
   // Convertir un registro de SQLite en un objeto Patient.
@@ -31,6 +37,9 @@ class Patient {
           ? DateTime.tryParse(map['fecha_acv'] as String)
           : null,
       manoAcv: map['mano_acv'] as String?,
+      fechaFinTratamiento: map['fecha_fin_tratamiento'] != null
+          ? DateTime.tryParse(map['fecha_fin_tratamiento'] as String)
+          : null,
     );
   }
 }

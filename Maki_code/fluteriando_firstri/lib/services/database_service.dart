@@ -1,183 +1,21 @@
-
-import 'dart:io';
-import 'package:path/path.dart';
-import 'package:sqflite_common_ffi/sqflite_ffi.dart';
-import 'dart:math';
 import 'dart:convert';
+import 'dart:math';
 
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+// Los datos se guardan en Supabase (la nube). Las tablas están en
+// supabase/esquema.sql y cada terapeuta solo ve a sus pacientes (RLS).
+// Las funciones son las mismas que con SQLite, así las pantallas no cambian.
 class DatabaseService {
   DatabaseService._();
 
   static final DatabaseService instance = DatabaseService._();
 
-  Database? _database;
+  SupabaseClient get _db => Supabase.instance.client;
 
-  Future<Database> get database async {
-    if (_database != null) return _database!;
-
-    // Directorio de almacenamiento de Windows
-    final appData = Platform.environment['APPDATA'] ??
-        Directory.current.path;
-
-    final directory = Directory(join(appData, 'MaKi'));
-    await directory.create(recursive: true);
-
-    final dbPath = join(directory.path, 'maki_database.db');
-
-    _database = await databaseFactoryFfi.openDatabase(
-      dbPath,
-      options: OpenDatabaseOptions(
-        version: 5,
-        onConfigure: (db) async {
-          await db.execute('PRAGMA foreign_keys = ON');
-        },
-        onCreate: (db, version) async {
-          await db.execute('''
-            CREATE TABLE patients (
-              id INTEGER PRIMARY KEY AUTOINCREMENT,
-              name TEXT NOT NULL,
-              surname TEXT NOT NULL,
-              age INTEGER NOT NULL,
-              registration_date TEXT NOT NULL,
-              dni TEXT,
-              fecha_acv TEXT,
-              mano_acv TEXT
-            )
-          ''');
-
-          await db.execute('''
-            CREATE TABLE sessions (
-              id INTEGER PRIMARY KEY AUTOINCREMENT,
-              patient_id INTEGER NOT NULL,
-              session_date TEXT NOT NULL,
-
-              max_strength_n REAL,
-              baseline_strength_n REAL,
-              max_strength_percent REAL,
-              pinch_independence_percent REAL,
-              wrist_rom_degrees REAL,
-
-              exercise TEXT,
-              total_repetitions INTEGER,
-              valid_repetitions INTEGER,
-              result_json TEXT,
-              session_type TEXT NOT NULL DEFAULT 'demo',
-              therapy_session_id INTEGER
-                REFERENCES therapy_sessions(id)
-                ON DELETE CASCADE,
-
-              FOREIGN KEY (patient_id)
-                REFERENCES patients(id)
-                ON DELETE CASCADE
-            )
-          ''');
-
-          await _createTherapySessionsTable(db);
-          await _createEmgCalibrationsTable(db);
-
-          await db.execute('''
-            CREATE TABLE finger_measurements (
-              id INTEGER PRIMARY KEY AUTOINCREMENT,
-              session_id INTEGER NOT NULL,
-              finger TEXT NOT NULL,
-              rom_degrees REAL NOT NULL,
-              FOREIGN KEY (session_id)
-                REFERENCES sessions(id)
-                ON DELETE CASCADE
-            )
-          ''');
-        },
-        onUpgrade: (db, oldVersion, newVersion) async {
-          if (oldVersion < 2) {
-            await db.execute(
-              'ALTER TABLE sessions ADD COLUMN exercise TEXT',
-            );
-
-            await db.execute(
-              'ALTER TABLE sessions ADD COLUMN total_repetitions INTEGER',
-            );
-
-            await db.execute(
-              'ALTER TABLE sessions ADD COLUMN valid_repetitions INTEGER',
-            );
-
-            await db.execute(
-              'ALTER TABLE sessions ADD COLUMN result_json TEXT',
-            );
-
-            await db.execute('''
-              ALTER TABLE sessions
-              ADD COLUMN session_type TEXT NOT NULL DEFAULT 'demo'
-            ''');
-          }
-          if (oldVersion < 3) {
-            await db.execute(
-              'ALTER TABLE patients ADD COLUMN dni TEXT',
-            );
-
-            await db.execute(
-              'ALTER TABLE patients ADD COLUMN fecha_acv TEXT',
-            );
-
-            await db.execute(
-              'ALTER TABLE patients ADD COLUMN mano_acv TEXT',
-            );
-          }
-          if (oldVersion < 4) {
-            await _createTherapySessionsTable(db);
-
-            await db.execute('''
-              ALTER TABLE sessions
-              ADD COLUMN therapy_session_id INTEGER
-              REFERENCES therapy_sessions(id) ON DELETE CASCADE
-            ''');
-          }
-          if (oldVersion < 5) {
-            await _createEmgCalibrationsTable(db);
-          }
-        },
-      ),
-    );
-
-    return _database!;
-  }
-
-  Future<void> _createEmgCalibrationsTable(Database db) async {
-    await db.execute('''
-      CREATE TABLE emg_calibrations (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        therapy_session_id INTEGER NOT NULL,
-        patient_id INTEGER NOT NULL,
-        calibration_date TEXT NOT NULL,
-        channel TEXT NOT NULL,
-        rest_mv REAL,
-        threshold_mv REAL,
-        mvc_mv REAL,
-        mvc_times_rest REAL,
-        quality TEXT,
-        FOREIGN KEY (therapy_session_id)
-          REFERENCES therapy_sessions(id)
-          ON DELETE CASCADE,
-        FOREIGN KEY (patient_id)
-          REFERENCES patients(id)
-          ON DELETE CASCADE
-      )
-    ''');
-  }
-
-  Future<void> _createTherapySessionsTable(Database db) async {
-    await db.execute('''
-      CREATE TABLE therapy_sessions (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        patient_id INTEGER NOT NULL,
-        session_date TEXT NOT NULL,
-        camera_source TEXT,
-        planned_exercises TEXT,
-        FOREIGN KEY (patient_id)
-          REFERENCES patients(id)
-          ON DELETE CASCADE
-      )
-    ''');
+  Future<int> _insertar(String tabla, Map<String, dynamic> fila) async {
+    final r = await _db.from(tabla).insert(fila).select('id').single();
+    return (r['id'] as num).toInt();
   }
 
   // REGISTRAR PACIENTES
@@ -189,9 +27,7 @@ class DatabaseService {
     DateTime? fechaAcv,
     String? manoAcv,
   }) async {
-    final db = await database;
-
-    return await db.insert('patients', {
+    return _insertar('patients', {
       'name': name,
       'surname': surname,
       'age': age,
@@ -204,12 +40,59 @@ class DatabaseService {
 
   // OBTENER PACIENTES
   Future<List<Map<String, dynamic>>> getPatients() async {
-    final db = await database;
+    return await _db.from('patients').select().order('name', ascending: true);
+  }
 
-    return await db.query(
-      'patients',
-      orderBy: 'name ASC',
-    );
+  // FIN DEL TRATAMIENTO
+  // Marca (o desmarca) el tratamiento del paciente como finalizado.
+  // No borra nada: solo así se habilita la opción de eliminarlo.
+  Future<int> finalizarTratamiento(int patientId) async {
+    final r = await _db
+        .from('patients')
+        .update({'fecha_fin_tratamiento': DateTime.now().toIso8601String()})
+        .eq('id', patientId)
+        .select('id');
+    return r.length;
+  }
+
+  Future<int> reabrirTratamiento(int patientId) async {
+    final r = await _db
+        .from('patients')
+        .update({'fecha_fin_tratamiento': null})
+        .eq('id', patientId)
+        .select('id');
+    return r.length;
+  }
+
+  // Cuánto se borraría junto con el paciente (para avisar antes de borrar).
+  Future<Map<String, int>> contarDatosPaciente(int patientId) async {
+    Future<int> contar(String tabla) async {
+      final r = await _db.from(tabla).select('id').eq('patient_id', patientId);
+      return r.length;
+    }
+
+    return {
+      'sesiones': await contar('therapy_sessions'),
+      'ejercicios': await contar('sessions'),
+      'calibraciones': await contar('emg_calibrations'),
+    };
+  }
+
+  // ELIMINAR PACIENTE
+  // Borra al paciente y todo lo suyo (sesiones, ejercicios, calibraciones
+  // EMG y mediciones: las tablas lo borran en cascada). Solo si su
+  // tratamiento está finalizado.
+  Future<bool> deletePatient(int patientId) async {
+    final filas = await _db
+        .from('patients')
+        .select('fecha_fin_tratamiento')
+        .eq('id', patientId);
+    if (filas.isEmpty || filas.first['fecha_fin_tratamiento'] == null) {
+      return false;
+    }
+
+    await _db.from('patients').delete().eq('id', patientId);
+    return true;
   }
 
   // REGISTRAR UNA SESIÓN
@@ -222,16 +105,13 @@ class DatabaseService {
     required double wristRom,
     DateTime? sessionDate,
   }) async {
-    final db = await database;
-
     final strengthPercent = baselineStrengthN > 0
         ? (maxStrengthN / baselineStrengthN) * 100
         : 0.0;
 
-    return await db.insert('sessions', {
+    return _insertar('sessions', {
       'patient_id': patientId,
-      'session_date': (sessionDate ?? DateTime.now())
-          .toIso8601String(),
+      'session_date': (sessionDate ?? DateTime.now()).toIso8601String(),
       'max_strength_n': maxStrengthN,
       'baseline_strength_n': baselineStrengthN,
       'max_strength_percent': strengthPercent,
@@ -248,9 +128,7 @@ class DatabaseService {
     String? cameraSource,
     DateTime? sessionDate,
   }) async {
-    final db = await database;
-
-    return await db.insert('therapy_sessions', {
+    return _insertar('therapy_sessions', {
       'patient_id': patientId,
       'session_date': (sessionDate ?? DateTime.now()).toIso8601String(),
       'camera_source': cameraSource,
@@ -265,38 +143,36 @@ class DatabaseService {
     required int patientId,
     required Map<String, Map<String, dynamic>> channels,
   }) async {
-    final db = await database;
     final date = DateTime.now().toIso8601String();
 
     double? number(dynamic v) => v is num ? v.toDouble() : null;
 
-    await db.transaction((txn) async {
-      for (final entry in channels.entries) {
-        final c = entry.value;
-        await txn.insert('emg_calibrations', {
+    final filas = [
+      for (final entry in channels.entries)
+        {
           'therapy_session_id': therapySessionId,
           'patient_id': patientId,
           'calibration_date': date,
           'channel': entry.key,
-          'rest_mv': number(c['reposo_mv']),
-          'threshold_mv': number(c['umbral_mv']),
-          'mvc_mv': number(c['mvc_mv']),
-          'mvc_times_rest': number(c['mvc_veces_reposo']),
-          'quality': c['calidad']?.toString(),
-        });
-      }
-    });
+          'rest_mv': number(entry.value['reposo_mv']),
+          'threshold_mv': number(entry.value['umbral_mv']),
+          'mvc_mv': number(entry.value['mvc_mv']),
+          'mvc_times_rest': number(entry.value['mvc_veces_reposo']),
+          'quality': entry.value['calidad']?.toString(),
+        },
+    ];
+
+    if (filas.isNotEmpty) {
+      await _db.from('emg_calibrations').insert(filas);
+    }
   }
 
   Future<List<Map<String, dynamic>>> getEmgCalibrations(int patientId) async {
-    final db = await database;
-
-    return await db.query(
-      'emg_calibrations',
-      where: 'patient_id = ?',
-      whereArgs: [patientId],
-      orderBy: 'calibration_date ASC',
-    );
+    return await _db
+        .from('emg_calibrations')
+        .select()
+        .eq('patient_id', patientId)
+        .order('calibration_date', ascending: true);
   }
 
   // Última calibración de cada canal (para comparar con la de hoy)
@@ -312,14 +188,11 @@ class DatabaseService {
   Future<List<Map<String, dynamic>>> getTherapySessions(
     int patientId,
   ) async {
-    final db = await database;
-
-    return await db.query(
-      'therapy_sessions',
-      where: 'patient_id = ?',
-      whereArgs: [patientId],
-      orderBy: 'session_date ASC',
-    );
+    return await _db
+        .from('therapy_sessions')
+        .select()
+        .eq('patient_id', patientId)
+        .order('session_date', ascending: true);
   }
 
   // REGISTRAR UNA SESIÓN REAL DE REHABILITACIÓN
@@ -329,18 +202,15 @@ class DatabaseService {
     required Map<String, dynamic> result,
     int? therapySessionId,
   }) async {
-    final db = await database;
-
     final summaryRaw = result['summary'];
 
     final summary = summaryRaw is Map
         ? Map<String, dynamic>.from(summaryRaw)
         : <String, dynamic>{};
 
-    final validRepetitions =
-        summary['valid_repetitions'] ?? 0;
+    final validRepetitions = summary['valid_repetitions'] ?? 0;
 
-    return await db.insert('sessions', {
+    return _insertar('sessions', {
       'patient_id': patientId,
       'session_date': DateTime.now().toIso8601String(),
       'exercise': result['exercise'],
@@ -355,26 +225,19 @@ class DatabaseService {
   // Borra el resultado de un ejercicio (por ejemplo, al pulsar
   // "Reiniciar ejercicio" para repetir la medición).
   Future<int> deleteExerciseSession(int id) async {
-    final db = await database;
-
-    return await db.delete(
-      'sessions',
-      where: 'id = ?',
-      whereArgs: [id],
-    );
+    final r = await _db.from('sessions').delete().eq('id', id).select('id');
+    return r.length;
   }
 
   Future<List<Map<String, dynamic>>> getRealSessions(
     int patientId,
   ) async {
-    final db = await database;
-
-    return await db.query(
-      'sessions',
-      where: 'patient_id = ? AND session_type = ?',
-      whereArgs: [patientId, 'real'],
-      orderBy: 'session_date ASC',
-    );
+    return await _db
+        .from('sessions')
+        .select()
+        .eq('patient_id', patientId)
+        .eq('session_type', 'real')
+        .order('session_date', ascending: true);
   }
 
   // REGISTRAR MEDICIONES DE LOS DEDOS
@@ -382,51 +245,37 @@ class DatabaseService {
     required int sessionId,
     required Map<String, double> measurements,
   }) async {
-    final db = await database;
+    if (measurements.isEmpty) return;
 
-    await db.transaction((txn) async {
-      for (final entry in measurements.entries) {
-        await txn.insert('finger_measurements', {
+    await _db.from('finger_measurements').insert([
+      for (final entry in measurements.entries)
+        {
           'session_id': sessionId,
           'finger': entry.key,
           'rom_degrees': entry.value,
-        });
-      }
-    });
+        },
+    ]);
   }
 
   // OBTENER SESIONES DE UN PACIENTE
   Future<List<Map<String, dynamic>>> getSessions(int patientId) async {
-    final db = await database;
-
-    return await db.query(
-      'sessions',
-      where: 'patient_id = ?',
-      whereArgs: [patientId],
-      orderBy: 'session_date ASC',
-    );
+    return await _db
+        .from('sessions')
+        .select()
+        .eq('patient_id', patientId)
+        .order('session_date', ascending: true);
   }
 
   // OBTENER MEDICIONES DE LOS DEDOS
   Future<List<Map<String, dynamic>>> getFingerMeasurements(
     int sessionId,
   ) async {
-    final db = await database;
-
-    return await db.query(
-      'finger_measurements',
-      where: 'session_id = ?',
-      whereArgs: [sessionId],
-    );
+    return await _db
+        .from('finger_measurements')
+        .select()
+        .eq('session_id', sessionId);
   }
 
-  // CERRAR BASE DE DATOS
-  Future<void> closeDatabase() async {
-    if (_database != null) {
-      await _database!.close();
-      _database = null;
-    }
-  }
   //Generacion de datos prueba
 
   Future<void> generateDemoProgress(int patientId) async {
@@ -481,4 +330,3 @@ class DatabaseService {
   }
 
 }
-

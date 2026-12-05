@@ -37,3 +37,5 @@ desktop.ini
 # Datos temporales
 *.log
 *.tmp
+camera_logs/
+placas_conocidas.json

@@ -35,6 +35,8 @@ class HandTracker:
         self.alpha = 0.25
         # Ángulo proyectado de orientación de la mano
         self.last_hand_angle_deg = None
+        # Cuánto está girada la palma respecto de la cámara (3D; ver calculate_palm_orientation)
+        self.last_palm_orientation_deg = None
         self.smoothed_hand_angle_deg = None
         
 
@@ -68,22 +70,22 @@ class HandTracker:
 
     @staticmethod
     def calculate_angle(a, b, c):
+        """Ángulo en b, en grados (180 = dedo recto), entre b→a y b→c, en 3D.
 
-        ba = [a.x - b.x, a.y - b.y]
-        bc = [c.x - b.x, c.y - b.y]
+        Se usa con hand_world_landmarks: puntos en metros, con las mismas unidades en x, y y z. Así el ángulo no
+        depende de cómo esté girada la mano frente a la cámara. Antes se usaban solo x e y de la imagen: el
+        ángulo salía proyectado (el mismo puño medía 164° de frente y 113° de costado en el índice) y, además,
+        deformado, porque x va de 0 a 1 sobre el ancho y y de 0 a 1 sobre el alto.
+        """
 
-        dot_product = (
-            ba[0] * bc[0] +
-            ba[1] * bc[1]
-        )
+        ba = [a.x - b.x, a.y - b.y, a.z - b.z]
+        bc = [c.x - b.x, c.y - b.y, c.z - b.z]
 
-        magnitude_ba = math.sqrt(
-            ba[0] ** 2 + ba[1] ** 2
-        )
+        dot_product = sum(p * q for p, q in zip(ba, bc))
 
-        magnitude_bc = math.sqrt(
-            bc[0] ** 2 + bc[1] ** 2
-        )
+        magnitude_ba = math.sqrt(sum(p ** 2 for p in ba))
+
+        magnitude_bc = math.sqrt(sum(q ** 2 for q in bc))
 
         if magnitude_ba == 0 or magnitude_bc == 0:
             return None
@@ -98,7 +100,33 @@ class HandTracker:
 
         return round(angle, 2)
 
-    
+    @staticmethod
+    def distance_3d(a, b):
+        return math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2)
+
+    @staticmethod
+    def calculate_palm_orientation(world_landmarks):
+        """Cuánto está girada la palma respecto de la cámara, con los puntos 3D.
+
+        Ángulo entre la normal de la palma (muñeca, MCP del índice y MCP del meñique) y el eje de la cámara.
+        En teoría 0° = palma de frente y 90° = de costado; MediaPipe aplana la profundidad, así que en una
+        prueba con la webcam dio ~15-18° de frente y ~46-50° de costado. Sirve para avisar o descartar cuadros.
+        """
+
+        if world_landmarks is None:
+            return None
+
+        wrist, index_mcp, pinky_mcp = world_landmarks[0], world_landmarks[5], world_landmarks[17]
+        u = (index_mcp.x - wrist.x, index_mcp.y - wrist.y, index_mcp.z - wrist.z)
+        v = (pinky_mcp.x - wrist.x, pinky_mcp.y - wrist.y, pinky_mcp.z - wrist.z)
+        normal = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+        length = math.sqrt(sum(n ** 2 for n in normal))
+
+        if length == 0:
+            return None
+
+        return round(math.degrees(math.acos(min(1.0, abs(normal[2]) / length))), 1)
+
     @staticmethod
     def calculate_hand_orientation(landmarks, frame_shape):
         """
@@ -208,29 +236,17 @@ class HandTracker:
 
 
     @staticmethod
-    def calculate_full_fist_angles(landmarks, frame_shape):
+    def calculate_full_fist_angles(world_landmarks):
+        """Ángulos del puño en 3D (antes, en píxeles: dependían de cómo se girara la mano)."""
+
+        w = world_landmarks
 
         return {
-            "thumb": HandTracker.calculate_angle_pixels(
-                landmarks[2], landmarks[3], landmarks[4],
-                frame_shape
-            ),
-            "index": HandTracker.calculate_angle_pixels(
-                landmarks[5], landmarks[6], landmarks[7],
-                frame_shape
-            ),
-            "middle": HandTracker.calculate_angle_pixels(
-                landmarks[9], landmarks[10], landmarks[11],
-                frame_shape
-            ),
-            "ring": HandTracker.calculate_angle_pixels(
-                landmarks[13], landmarks[14], landmarks[15],
-                frame_shape
-            ),
-            "pinky": HandTracker.calculate_angle_pixels(
-                landmarks[17], landmarks[18], landmarks[19],
-                frame_shape
-            )
+            "thumb": HandTracker.calculate_angle(w[2], w[3], w[4]),
+            "index": HandTracker.calculate_angle(w[5], w[6], w[7]),
+            "middle": HandTracker.calculate_angle(w[9], w[10], w[11]),
+            "ring": HandTracker.calculate_angle(w[13], w[14], w[15]),
+            "pinky": HandTracker.calculate_angle(w[17], w[18], w[19])
         }
     # ==================================================
     # CONVERTIR LANDMARKS A DATOS NUMÉRICOS
@@ -260,7 +276,12 @@ class HandTracker:
     # ==================================================
 
     @staticmethod
-    def calculate_pinch_distances(landmarks, frame_shape):
+    def calculate_pinch_distances(landmarks, frame_shape, world_landmarks=None):
+        """Distancias pulgar-dedo divididas entre el ancho de la palma.
+
+        Con world_landmarks se miden en 3D: si la mano se gira, la palma se ve más angosta en la imagen y la
+        distancia normalizada en 2D cambiaba sin que la pinza cambiara. Los píxeles quedan solo para dibujar.
+        """
 
         h, w = frame_shape[:2]
 
@@ -297,24 +318,33 @@ class HandTracker:
             "thumb_pinky": pixel_distance(thumb, pinky)
         }
 
-        # Normalizar las distancias respecto al ancho de la palma
-        normalized_distances = {}
-
-        for name, distance in distances.items():
-
-            normalized_distances[name] = round(
-                distance / palm_width,
-                4
-            )
-
-        return {
+        # Normalizar las distancias respecto al ancho de la palma (en 3D si hay puntos en metros)
+        result = {
             "pixel": {
                 name: round(distance, 2)
                 for name, distance in distances.items()
             },
-            "normalized": normalized_distances,
             "palm_width_px": round(palm_width, 2)
         }
+
+        if world_landmarks is not None:
+            wl = world_landmarks
+            palm_3d = HandTracker.distance_3d(wl[5], wl[17])
+
+            if palm_3d > 0:
+                tips = {"thumb_index": 8, "thumb_middle": 12, "thumb_ring": 16, "thumb_pinky": 20}
+                mm = {name: HandTracker.distance_3d(wl[4], wl[tip]) * 1000 for name, tip in tips.items()}
+                result["mm"] = {name: round(v, 1) for name, v in mm.items()}
+                result["palm_width_mm"] = round(palm_3d * 1000, 1)
+                result["normalized"] = {name: round(v / (palm_3d * 1000), 4) for name, v in mm.items()}
+                return result
+
+        result["normalized"] = {
+            name: round(distance / palm_width, 4)
+            for name, distance in distances.items()
+        }
+
+        return result
         # ==================================================
     # MOSTRAR DISTANCIAS DE PINCH
     # ==================================================
@@ -452,7 +482,8 @@ class HandTracker:
     # ==================================================
 
     @staticmethod
-    def calculate_abduction_distances(landmarks, frame_shape):
+    def calculate_abduction_distances(landmarks, frame_shape, world_landmarks=None):
+        """Distancias entre puntas vecinas divididas entre el ancho de la palma (en 3D si hay world_landmarks)."""
 
         h, w = frame_shape[:2]
 
@@ -491,11 +522,22 @@ class HandTracker:
             "ring_pinky": pixel_distance(ring, pinky)
         }
 
-        # Normalización
+        # Normalización (en 3D si hay puntos en metros: no cambia al girar la mano)
         normalized = {
             name: round(distance / palm_width, 4)
             for name, distance in distances.items()
         }
+
+        if world_landmarks is not None:
+            wl = world_landmarks
+            palm_3d = HandTracker.distance_3d(wl[5], wl[17])
+            pairs = {"thumb_index": (4, 8), "index_middle": (8, 12), "middle_ring": (12, 16), "ring_pinky": (16, 20)}
+
+            if palm_3d > 0:
+                normalized = {
+                    name: round(HandTracker.distance_3d(wl[a], wl[b]) / palm_3d, 4)
+                    for name, (a, b) in pairs.items()
+                }
 
         # Índice global de apertura
         global_opening = sum(
@@ -563,7 +605,18 @@ class HandTracker:
 
             landmarks = results.hand_landmarks[0]
 
-            # Calcular orientación proyectada de la mano
+            # Puntos en metros (3D) para ángulos y distancias: no dependen de cómo se gire la mano.
+            # Si por algún motivo no vienen, se usan los de la imagen como antes.
+            world = (
+                results.hand_world_landmarks[0]
+                if results.hand_world_landmarks
+                else None
+            )
+            points_3d = world if world is not None else landmarks
+
+            self.last_palm_orientation_deg = self.calculate_palm_orientation(world)
+
+            # Calcular orientación proyectada de la mano (muñeca: se mide en el plano de la imagen a propósito)
             raw_hand_angle = self.calculate_hand_orientation(
                 landmarks,
                 display_frame.shape
@@ -578,17 +631,17 @@ class HandTracker:
                 landmarks
             )
 
-            # Calcular ángulos del índice
+            # Calcular ángulos del índice (3D)
             pip = self.calculate_angle(
-                landmarks[5],
-                landmarks[6],
-                landmarks[7]
+                points_3d[5],
+                points_3d[6],
+                points_3d[7]
             )
 
             dip = self.calculate_angle(
-                landmarks[6],
-                landmarks[7],
-                landmarks[8]
+                points_3d[6],
+                points_3d[7],
+                points_3d[8]
             )
 
             # ==========================================
@@ -597,7 +650,8 @@ class HandTracker:
 
             pinch_distances = self.calculate_pinch_distances(
                 landmarks,
-                display_frame.shape
+                display_frame.shape,
+                world
             )
 
             pinch_distances = self.smooth_pinch_distances(
@@ -610,7 +664,8 @@ class HandTracker:
 
             abduction_distances = self.calculate_abduction_distances(
                 landmarks,
-                display_frame.shape
+                display_frame.shape,
+                world
             )
 
             abduction_distances = self.smooth_abduction_distances(
@@ -619,16 +674,15 @@ class HandTracker:
 
             # Calcular ángulos PIP de los dedos no objetivo
             finger_angles = self.calculate_non_target_finger_angles(
-                landmarks
+                points_3d
             )
 
             # ==========================================
-            # ÁNGULOS DE FLEXIÓN PARA FULL FIST
+            # ÁNGULOS DE FLEXIÓN PARA FULL FIST (3D)
             # ==========================================
 
             full_fist_angles = self.calculate_full_fist_angles(
-                landmarks,
-                display_frame.shape
+                points_3d
             )
 
             full_fist_angles = self.smooth_full_fist_angles(
@@ -648,6 +702,10 @@ class HandTracker:
 
                 pinch_distances["abduction"] = abduction_distances
 
+                pinch_distances["palm_orientation_deg"] = (
+                    self.last_palm_orientation_deg
+                )
+
             # Dibujar landmarks
             self.draw_landmarks(
                 display_frame,
@@ -664,25 +722,9 @@ class HandTracker:
                 2
             )
 
-            # Mostrar distancias
-            self.draw_pinch_distances(
-                display_frame,
-                pinch_distances,
-                self.last_hand_angle_deg
-            )
+            # En el video solo se muestra si hay mano y el gesto (el gesto lo escribe server.py);
+            # los ángulos y distancias ya no se dibujan (draw_pinch_distances, draw_full_fist_angles)
 
-            """
-            self.draw_abduction_distances(
-                display_frame,
-                abduction_distances
-            )
-            """
-
-            self.draw_full_fist_angles(
-                display_frame,
-                full_fist_angles
-            )
-            
 
         else:
             self.smooth_pinch_distances(None)
@@ -701,29 +743,6 @@ class HandTracker:
                 (0, 0, 255),
                 2
             )
-
-        # Mostrar ángulos del índice
-        '''
-        cv2.putText(
-            display_frame,
-            f"PIP: {pip if pip is not None else '--'}",
-            (20, 70),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.6,
-            (0, 255, 0),
-            2
-        )
-        '''
-
-        cv2.putText(
-            display_frame,
-            f"DIP: {dip if dip is not None else '--'}",
-            (20, 100),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.6,
-            (0, 255, 0),
-            2
-        )
 
         return (
             display_frame,
@@ -761,7 +780,7 @@ class HandTracker:
                 2
             )
 
-        # Dibujar landmarks y números
+        # Dibujar landmarks
         for index, (x, y) in points.items():
 
             cv2.circle(
@@ -772,15 +791,6 @@ class HandTracker:
                 -1
             )
 
-            cv2.putText(
-                frame,
-                str(index),
-                (x + 6, y - 6),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.4,
-                (255, 255, 255),
-                1
-            )
     # ==================================================
 # FILTRO EMA PARA DISTANCIAS
 # ==================================================

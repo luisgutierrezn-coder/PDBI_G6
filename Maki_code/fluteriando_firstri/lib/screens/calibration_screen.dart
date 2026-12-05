@@ -1,3 +1,4 @@
+import '../theme/app_theme.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -46,7 +47,7 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
   final Map<String, Map<String, dynamic>> _resultado = {};
   Map<String, Map<String, dynamic>> _anterior = {};
 
-  static const Color _azul = Color(0xFF243F60);
+  static Color get _azul => adaptar(const Color(0xFF243F60));
 
   @override
   void initState() {
@@ -93,22 +94,22 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
       'flexores' => (
           'Flexores',
           'Cierra el puño con toda tu fuerza.',
-          'assets/images/fist_my_bump.png',
+          'assets/images/closehand.png',
         ),
       'extensores' => (
           'Extensores',
           'Abre la mano y estira los dedos al máximo.',
-          'assets/images/open.png',
+          'assets/images/extendedhand.png',
         ),
       'muneca' => (
           'Pinza',
           'Junta la punta del pulgar y del índice y aprieta con fuerza.',
-          'assets/images/pincer_thumb.png',
+          'assets/images/pincerthumb.png',
         ),
       _ => (
           canal,
           'Contrae el músculo con toda tu fuerza.',
-          'assets/images/fist_my_bump.png',
+          'assets/images/closehand.png',
         ),
     };
   }
@@ -263,7 +264,7 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFF5F7FA),
+      backgroundColor: adaptar(const Color(0xFFF5F7FA)),
       appBar: AppBar(
         title: Text('Calibración · ${widget.patient.nombre} ${widget.patient.apellido}'),
         leading: IconButton(
@@ -322,13 +323,13 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
             children: [
               CircleAvatar(
                 radius: 15,
-                backgroundColor: activo || hecho ? _azul : Colors.grey.shade300,
+                backgroundColor: activo || hecho ? _azul : adaptar(Colors.grey.shade300),
                 child: hecho
                     ? const Icon(Icons.check, size: 16, color: Colors.white)
                     : Text(
                         '${i + 1}',
                         style: TextStyle(
-                          color: activo ? Colors.white : Colors.grey.shade700,
+                          color: activo ? Colors.white : adaptar(Colors.grey.shade700),
                           fontSize: 13,
                         ),
                       ),
@@ -340,7 +341,7 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: activo ? FontWeight.bold : FontWeight.normal,
-                  color: activo ? _azul : Colors.grey.shade700,
+                  color: activo ? _azul : adaptar(Colors.grey.shade700),
                 ),
               ),
             ],
@@ -354,7 +355,7 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
     return Container(
       padding: const EdgeInsets.all(22),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: adaptar(Colors.white),
         borderRadius: BorderRadius.circular(16),
         boxShadow: [
           BoxShadow(
@@ -374,10 +375,10 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
   Widget _titulo(String texto) {
     return Text(
       texto,
-      style: const TextStyle(
+      style: TextStyle(
         fontSize: 19,
         fontWeight: FontWeight.bold,
-        color: Color(0xFF243447),
+        color: adaptar(const Color(0xFF243447)),
       ),
     );
   }
@@ -399,7 +400,7 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
       children: [
         Text(
           '$_cuenta',
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 56,
             fontWeight: FontWeight.bold,
             color: _azul,
@@ -542,7 +543,7 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
       if (_midiendo)
         _buildCuenta(_cuenta > 3 ? 'Relájate...' : 'Midiendo, no te muevas')
       else
-        const Center(
+        Center(
           child: Icon(Icons.back_hand_outlined, size: 90, color: _azul),
         ),
       const SizedBox(height: 24),
@@ -583,7 +584,7 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
                 imagen,
                 height: 160,
                 errorBuilder: (_, __, ___) =>
-                    const Icon(Icons.front_hand, size: 90, color: _azul),
+                    Icon(Icons.front_hand, size: 90, color: _azul),
               ),
       ),
       if (calidad != null && !_midiendo) ...[
@@ -705,7 +706,7 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
                 c,
                 style: TextStyle(
                   fontWeight: negrita ? FontWeight.bold : FontWeight.normal,
-                  color: negrita ? Colors.grey.shade700 : const Color(0xFF243447),
+                  color: negrita ? adaptar(Colors.grey.shade700) : adaptar(const Color(0xFF243447)),
                 ),
               ),
             ),
@@ -722,7 +723,7 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
         const SizedBox(height: 4),
         Text(
           valor,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 17,
             fontWeight: FontWeight.bold,
             color: _azul,

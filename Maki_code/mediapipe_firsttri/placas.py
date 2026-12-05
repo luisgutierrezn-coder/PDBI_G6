@@ -1,4 +1,9 @@
+import ipaddress
+import json
+import os
+import re
 import socket
+import subprocess
 import threading
 import time
 from collections import deque
@@ -13,18 +18,80 @@ CODIGO_MAKI = "246810"
 # BUSCAR PLACAS EN LA RED (UDP)
 # ==================================================
 
-def _direcciones_broadcast():
-    destinos = {"255.255.255.255"}
+ARCHIVO_CONOCIDAS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "placas_conocidas.json")
+MAX_DIRECCIONES = 4094
 
+
+def _leer_conocidas():
     try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            ip = info[4][0]
-            if not ip.startswith("127."):
-                destinos.add(ip.rsplit(".", 1)[0] + ".255")
-    except OSError:
-        pass
+        with open(ARCHIVO_CONOCIDAS, encoding="utf-8") as f:
+            return set(json.load(f))
+    except (OSError, ValueError):
+        return set()
 
-    return destinos
+
+def recordar_ip(ip):
+    conocidas = _leer_conocidas()
+    if ip and ip not in conocidas:
+        conocidas.add(ip)
+        try:
+            with open(ARCHIVO_CONOCIDAS, "w", encoding="utf-8") as f:
+                json.dump(sorted(conocidas), f)
+        except OSError:
+            pass
+
+
+def _redes_locales():
+    """IP y máscara de cada adaptador. En Windows se leen de ipconfig (getaddrinfo a veces no da el Wi-Fi)."""
+    redes = set()
+
+    if os.name == "nt":
+        try:
+            texto = subprocess.run(["ipconfig"], capture_output=True, timeout=5).stdout.decode("oem", errors="replace")
+            ip = None
+            for linea in texto.splitlines():
+                valor = re.search(r":\s*(\d+\.\d+\.\d+\.\d+)", linea)
+                if "IPv4" in linea and valor:
+                    ip = valor.group(1)
+                elif ip and valor and ("scara" in linea or "Subnet Mask" in linea):
+                    redes.add(ipaddress.ip_interface(f"{ip}/{valor.group(1)}"))
+                    ip = None
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+
+    if not redes:
+        try:
+            ips = {info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)}
+        except OSError:
+            ips = set()
+        # La IP con la que la laptop sale a la red (no envía nada)
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("10.255.255.255", 1))
+                ips.add(s.getsockname()[0])
+        except OSError:
+            pass
+        redes = {ipaddress.ip_interface(f"{ip}/24") for ip in ips}
+
+    return [r for r in redes if not r.ip.is_loopback and not r.ip.is_link_local]
+
+
+def _destinos():
+    """Primero las placas ya vistas y los broadcast; luego cada dirección de la red (el broadcast no siempre llega)."""
+    primero = {"255.255.255.255"} | _leer_conocidas()
+    resto = []
+
+    for red in _redes_locales():
+        primero.add(str(red.network.broadcast_address))
+        hosts = [str(h) for h in red.network.hosts() if h != red.ip]
+        if len(hosts) > MAX_DIRECCIONES:
+            # red muy grande: solo las direcciones cercanas a la laptop
+            i = int(red.ip) - int(red.network.network_address)
+            hosts = hosts[max(0, i - MAX_DIRECCIONES // 2):max(0, i - MAX_DIRECCIONES // 2) + MAX_DIRECCIONES]
+        print(f"Buscando placas en {red.network} desde {red.ip} ({len(hosts)} direcciones)")
+        resto += hosts
+
+    return list(primero), resto
 
 
 def buscar_placas(espera=1.5):
@@ -32,33 +99,48 @@ def buscar_placas(espera=1.5):
 
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-    s.settimeout(0.25)
 
-    try:
-        s.bind(("", 0))
-
-        for _ in range(2):
-            for destino in _direcciones_broadcast():
-                try:
-                    s.sendto(b"MAKI_BUSCAR", (destino, PUERTO_BUSCAR))
-                except OSError:
-                    pass
-
-        fin = time.time() + espera
-
-        while time.time() < fin:
+    def leer():
+        while True:
             try:
                 datos, origen = s.recvfrom(256)
-            except socket.timeout:
+            except (BlockingIOError, socket.timeout):
+                return
+            except OSError:
                 continue
-
             texto = datos.decode(errors="replace").strip()
-
             if texto.startswith("MAKI,placa,"):
                 encontradas[origen[0]] = {
                     "ip": origen[0],
                     "nombre": texto.split(",", 2)[2]
                 }
+                recordar_ip(origen[0])
+
+    def enviar(destino):
+        try:
+            s.sendto(b"MAKI_BUSCAR", (destino, PUERTO_BUSCAR))
+        except OSError:
+            pass
+
+    try:
+        s.bind(("", 0))
+        s.setblocking(False)
+        primero, resto = _destinos()
+
+        for _ in range(2):
+            for destino in primero:
+                enviar(destino)
+            # De a pocos: Windows descarta paquetes si se le piden demasiadas direcciones a la vez (ARP)
+            for i, destino in enumerate(resto):
+                enviar(destino)
+                if i % 16 == 15:
+                    time.sleep(0.02)
+                    leer()
+
+        fin = time.time() + espera
+        while time.time() < fin:
+            leer()
+            time.sleep(0.05)
     finally:
         s.close()
 
@@ -372,6 +454,7 @@ class GestorPlacas:
 
         placa = PlacaMaki(ip, camera_id, self.al_cambiar_video).conectar()
         self.placas[ip] = placa
+        recordar_ip(ip)
         return placa
 
     def desconectar(self, ip):

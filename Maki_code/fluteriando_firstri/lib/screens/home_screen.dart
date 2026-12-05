@@ -1,10 +1,12 @@
 
+import '../theme/app_theme.dart';
 import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'evaluation_screen.dart';
 import '../models/patient.dart';
 import 'patient_screen.dart';
 import 'progress_screen.dart';
-import 'prueba_screen.dart';
+import 'settings_screen.dart';
 import 'device_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -23,7 +25,6 @@ class _HomeScreenState extends State<HomeScreen> {
   static const int sessionIndex = 3;
   static const int progressIndex = 4;
   static const int settingsIndex = 5;
-  static const int pruebaIndex = 6;
   int selectedIndex = homeIndex;
 
   // Paciente seleccionado para la evaluación
@@ -42,6 +43,16 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
+
+  // Si se eliminó el paciente seleccionado, ya no hay paciente activo
+  // (Evaluación y Progreso vuelven a quedar bloqueados).
+  void patientDeleted(int patientId) {
+    if (selectedPatient?.id != patientId) return;
+    setState(() {
+      selectedPatient = null;
+      selectedIndex = patientsIndex;
+    });
+  }
 
 //abrir progreso del paciente
   void openPatientProgress(Patient patient) {
@@ -90,6 +101,7 @@ class _HomeScreenState extends State<HomeScreen> {
       PatientsScreen(
         onNewSession: selectPatient,
         onViewProgress: openPatientProgress,
+        onPatientDeleted: patientDeleted,
       ),
 
       DeviceScreen(
@@ -104,17 +116,14 @@ class _HomeScreenState extends State<HomeScreen> {
         ProgressScreen(
         patient: selectedPatient,
         ),
-        _SectionPage(
-          title: 'Configuración',
-          icon: Icons.settings_outlined,
-          description: 'Configura las preferencias del sistema.',
-        ),
 
-        PruebaScreen(
-          pacienteInicial: selectedPatient,
-        ),
-
+      ] else ...[
+        // Sesión y Progreso necesitan un paciente: sus lugares quedan vacíos
+        const SizedBox.shrink(),
+        const SizedBox.shrink(),
       ],
+
+      const SettingsScreen(),
     ];
   }
 
@@ -135,7 +144,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
           Container(
             width: 125,
-            color: Colors.white,
+            color: adaptar(Colors.white),
             child: SingleChildScrollView(
               child: Column(
                 children: [
@@ -149,7 +158,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     child: Column(
                       children: [
                         Image.asset(
-                          'assets/images/deus.jpeg',
+                          'assets/images/maki_logo.png',
                           width: 42,
                           height: 42,
                           fit: BoxFit.contain,
@@ -194,11 +203,19 @@ class _HomeScreenState extends State<HomeScreen> {
                     onTap: () => navigateTo(deviceIndex),
                   ),
 
+                  _SidebarItem(
+                    icon: Icons.settings_outlined,
+                    selectedIcon: Icons.settings,
+                    label: 'Ajustes',
+                    selected: selectedIndex == settingsIndex,
+                    onTap: () => navigateTo(settingsIndex),
+                  ),
+
                   // --------------------------------------
                   // SEPARADOR
                   // --------------------------------------
 
-                  const Padding(
+                  Padding(
                     padding: EdgeInsets.symmetric(
                       horizontal: 1,
                       vertical: 12,
@@ -206,7 +223,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
                     child: Divider(
                       thickness: 1,
-                      color: Color(0xFFE8ECF2),
+                      color: adaptar(const Color(0xFFE8ECF2)),
                     ),
                   ),
 
@@ -237,10 +254,10 @@ class _HomeScreenState extends State<HomeScreen> {
                             textAlign: TextAlign.center,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 11,
                               fontWeight: FontWeight.w600,
-                              color: Color(0xFF202A3C),
+                              color: adaptar(const Color(0xFF202A3C)),
                             ),
                           ),
                         ],
@@ -264,23 +281,17 @@ class _HomeScreenState extends State<HomeScreen> {
                       selected: selectedIndex == progressIndex,
                       onTap: () => navigateTo(progressIndex),
                     ),
-
-                    _SidebarItem(
-                      icon: Icons.settings_outlined,
-                      selectedIcon: Icons.insights,
-                      label: 'Ajustes',
-                      selected: selectedIndex == settingsIndex,
-                      onTap: () => navigateTo(settingsIndex),
-                    ),
-
-                    _SidebarItem(
-                      icon: Icons.settings_outlined,
-                      selectedIcon: Icons.insights,
-                      label: 'Prueba',
-                      selected: selectedIndex == pruebaIndex,
-                      onTap: () => navigateTo(pruebaIndex),
-                    ),
                   ],
+
+                  const SizedBox(height: 12),
+
+                  _SidebarItem(
+                    icon: Icons.logout,
+                    selectedIcon: Icons.logout,
+                    label: 'Salir',
+                    selected: false,
+                    onTap: () => Supabase.instance.client.auth.signOut(),
+                  ),
                 ],
               ),
             ),
@@ -290,10 +301,10 @@ class _HomeScreenState extends State<HomeScreen> {
           // DIVISOR DEL MENÚ Y CONTENIDO
           // ------------------------------------------
 
-          const VerticalDivider(
+          VerticalDivider(
             width: 1,
             thickness: 1,
-            color: Color(0xFFE8ECF2),
+            color: adaptar(const Color(0xFFE8ECF2)),
           ),
 
           // ------------------------------------------
@@ -302,7 +313,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
           Expanded(
             child: Container(
-              color: const Color(0xFFF5F7FB),
+              color: adaptar(const Color(0xFFF5F7FB)),
 
               child: IndexedStack(
                 index: selectedIndex,
@@ -356,7 +367,7 @@ class _SidebarItem extends StatelessWidget {
 
           decoration: BoxDecoration(
             color: selected
-                ? const Color(0xFFE5ECFF)
+                ? adaptar(const Color(0xFFE5ECFF))
                 : Colors.transparent,
             borderRadius: BorderRadius.circular(12),
           ),
@@ -414,12 +425,12 @@ class _HomePage extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
+          Text(
             'Panel principal',
             style: TextStyle(
               fontSize: 28,
               fontWeight: FontWeight.bold,
-              color: Color(0xFF202A3C),
+              color: adaptar(const Color(0xFF202A3C)),
             ),
           ),
 
@@ -482,12 +493,12 @@ class _HomePage extends StatelessWidget {
 
           const SizedBox(height: 28),
 
-          const Text(
+          Text(
             'Accesos rápidos',
             style: TextStyle(
               fontSize: 20,
               fontWeight: FontWeight.bold,
-              color: Color(0xFF202A3C),
+              color: adaptar(const Color(0xFF202A3C)),
             ),
           ),
 
@@ -563,10 +574,10 @@ class _QuickAccessCard extends StatelessWidget {
         padding: const EdgeInsets.all(20),
 
         decoration: BoxDecoration(
-          color: Colors.white,
+          color: adaptar(Colors.white),
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
-            color: const Color(0xFFE8ECF2),
+            color: adaptar(const Color(0xFFE8ECF2)),
           ),
         ),
 
@@ -583,10 +594,10 @@ class _QuickAccessCard extends StatelessWidget {
 
             Text(
               title,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 17,
                 fontWeight: FontWeight.bold,
-                color: Color(0xFF202A3C),
+                color: adaptar(const Color(0xFF202A3C)),
               ),
             ),
 
@@ -637,10 +648,10 @@ class _SectionPage extends StatelessWidget {
 
             Text(
               title,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 28,
                 fontWeight: FontWeight.bold,
-                color: Color(0xFF202A3C),
+                color: adaptar(const Color(0xFF202A3C)),
               ),
             ),
 

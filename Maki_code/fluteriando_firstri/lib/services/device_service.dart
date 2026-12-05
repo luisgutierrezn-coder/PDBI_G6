@@ -221,7 +221,7 @@ class DeviceService {
       _get('/placas', const Duration(seconds: 5));
 
   Future<Map<String, dynamic>> buscarPlacas() =>
-      _post('/placas/buscar', const Duration(seconds: 8));
+      _post('/placas/buscar', const Duration(seconds: 30));
 
   Future<Map<String, dynamic>> conectarPlaca(String ip, String? cameraId) =>
       _post('/placas/conectar', const Duration(seconds: 10), {
@@ -283,6 +283,14 @@ class DeviceService {
     List<List<Map<String, dynamic>>> sesiones,
   ) =>
       _post('/progreso/emg', const Duration(seconds: 15), {
+        'sesiones': sesiones,
+      });
+
+  // Evolución de lo que mide la cámara (línea base, franja y estado), como el EMG
+  Future<Map<String, dynamic>> progresoCamara(
+    List<List<Map<String, dynamic>>> sesiones,
+  ) =>
+      _post('/progreso/camara', const Duration(seconds: 15), {
         'sesiones': sesiones,
       });
 

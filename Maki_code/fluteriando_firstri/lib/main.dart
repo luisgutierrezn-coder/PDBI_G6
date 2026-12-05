@@ -1,16 +1,19 @@
 import 'package:flutter/material.dart';
-import 'package:sqflite_common_ffi/sqflite_ffi.dart';
-import 'services/database_service.dart';
-import 'screens/home_screen.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'config/supabase_config.dart';
+import 'screens/login_screen.dart';
+import 'theme/app_theme.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  sqfliteFfiInit();
-  final db = await DatabaseService.instance.database;
+  // Los datos se guardan en la nube (Supabase), no en la laptop
+  await Supabase.initialize(
+    url: supabaseUrl,
+    anonKey: supabasePublishableKey,
+  );
 
-  print('SQLite conectado correctamente');
-  print('Ruta: ${db.path}');
+  await cargarModoOscuro();
 
   runApp(const MakiApp());
 }
@@ -20,24 +23,18 @@ class MakiApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'MaKi',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF356AE6),
-        ),
-        scaffoldBackgroundColor: const Color(0xFFF5F7FB),
-        cardTheme: CardThemeData(
-          color: Colors.white,
-          elevation: 1,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-          ),
-        ),
-      ),
-      home: const HomeScreen(),
+    return ValueListenableBuilder<bool>(
+      valueListenable: modoOscuro,
+      builder: (context, oscuro, _) {
+        return MaterialApp(
+          title: 'MaKi',
+          debugShowCheckedModeBanner: false,
+          theme: temaClaro(),
+          darkTheme: temaOscuro(),
+          themeMode: oscuro ? ThemeMode.dark : ThemeMode.light,
+          home: const AuthGate(),
+        );
+      },
     );
   }
-}
+}

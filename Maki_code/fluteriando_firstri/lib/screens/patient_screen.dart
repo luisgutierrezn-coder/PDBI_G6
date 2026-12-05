@@ -1,6 +1,7 @@
 
 // ignore_for_file: unused_local_variable
 
+import '../theme/app_theme.dart';
 import 'package:flutter/material.dart';
 import '../models/patient.dart';
 import '../services/database_service.dart';
@@ -8,11 +9,14 @@ import '../services/database_service.dart';
 class PatientsScreen extends StatefulWidget {
   final Function(Patient) onNewSession;
   final Function(Patient) onViewProgress;
+  // Avisa a HomeScreen para soltar al paciente si estaba seleccionado.
+  final Function(int patientId)? onPatientDeleted;
 
   const PatientsScreen({
     super.key,
     required this.onNewSession,
     required this.onViewProgress,
+    this.onPatientDeleted,
   });
 
   @override
@@ -23,6 +27,9 @@ class _PatientsScreenState extends State<PatientsScreen> {
   final List<Patient> patients = [];
   bool _isLoading = true;
   String? loadError;
+
+  int get _numFinalizados =>
+      patients.where((p) => p.tratamientoFinalizado).length;
 
   @override
   void initState() {
@@ -35,9 +42,16 @@ class _PatientsScreenState extends State<PatientsScreen> {
     try {
       final records = await DatabaseService.instance.getPatients();
 
+      // Primero los que siguen en tratamiento; los finalizados, al final.
       final loadedPatients = records
           .map((record) => Patient.fromMap(record))
-          .toList();
+          .toList()
+        ..sort((a, b) {
+          if (a.tratamientoFinalizado != b.tratamientoFinalizado) {
+            return a.tratamientoFinalizado ? 1 : -1;
+          }
+          return a.nombre.toLowerCase().compareTo(b.nombre.toLowerCase());
+        });
 
       if (!mounted) return;
 
@@ -120,6 +134,247 @@ class _PatientsScreenState extends State<PatientsScreen> {
         '${date.year}';
   }
 
+  void _avisar(String texto) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(texto)),
+    );
+  }
+
+  // --------------------------------------------------
+  // FIN DEL TRATAMIENTO Y ELIMINACIÓN
+  // --------------------------------------------------
+
+  Future<void> _finalizarTratamiento(Patient patient) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Finalizar tratamiento'),
+        content: Text(
+          '¿Marcar como finalizado el tratamiento de '
+          '${patient.nombre} ${patient.apellido}?\n\n'
+          'No se borra nada: sus sesiones y su progreso se conservan. '
+          'Después podrás reabrirlo o eliminar al paciente.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancelar'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Finalizar tratamiento'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || patient.id == null) return;
+
+    try {
+      await DatabaseService.instance.finalizarTratamiento(patient.id!);
+      await _loadPatients();
+      _avisar('Tratamiento de ${patient.nombre} marcado como finalizado');
+    } catch (e) {
+      _avisar('No se pudo finalizar el tratamiento: $e');
+    }
+  }
+
+  Future<void> _reabrirTratamiento(Patient patient) async {
+    if (patient.id == null) return;
+    try {
+      await DatabaseService.instance.reabrirTratamiento(patient.id!);
+      await _loadPatients();
+      _avisar('Tratamiento de ${patient.nombre} reabierto');
+    } catch (e) {
+      _avisar('No se pudo reabrir el tratamiento: $e');
+    }
+  }
+
+  // Texto con lo que se borraría ("3 sesiones, 12 ejercicios, ...").
+  String _resumenDatos(Map<String, int> d) {
+    String parte(int n, String uno, String varios) =>
+        '$n ${n == 1 ? uno : varios}';
+    return '${parte(d['sesiones'] ?? 0, 'sesión', 'sesiones')}, '
+        '${parte(d['ejercicios'] ?? 0, 'resultado de ejercicio', 'resultados de ejercicios')} y '
+        '${parte(d['calibraciones'] ?? 0, 'calibración EMG', 'calibraciones EMG')}';
+  }
+
+  Future<bool> _confirmarEliminacion({
+    required String titulo,
+    required String detalle,
+  }) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: const Icon(
+          Icons.warning_amber_rounded,
+          color: Colors.redAccent,
+          size: 40,
+        ),
+        title: Text(titulo),
+        content: Text(
+          '$detalle\n\n'
+          'Se borrará de forma permanente y no se puede deshacer. '
+          'Si necesitas conservar su progreso, expórtalo antes.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancelar'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.redAccent,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Eliminar definitivamente'),
+          ),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
+  Future<void> _eliminarPaciente(Patient patient) async {
+    if (patient.id == null || !patient.tratamientoFinalizado) return;
+
+    try {
+      final datos =
+          await DatabaseService.instance.contarDatosPaciente(patient.id!);
+      if (!mounted) return;
+
+      final ok = await _confirmarEliminacion(
+        titulo: 'Eliminar a ${patient.nombre} ${patient.apellido}',
+        detalle: 'Se eliminará al paciente junto con '
+            '${_resumenDatos(datos)}.',
+      );
+      if (!ok) return;
+
+      final borrado =
+          await DatabaseService.instance.deletePatient(patient.id!);
+      if (!borrado) {
+        _avisar('Solo se pueden eliminar pacientes con el tratamiento finalizado');
+        return;
+      }
+      widget.onPatientDeleted?.call(patient.id!);
+      await _loadPatients();
+      _avisar('${patient.nombre} ${patient.apellido} fue eliminado');
+    } catch (e) {
+      _avisar('No se pudo eliminar al paciente: $e');
+    }
+  }
+
+  Future<void> _eliminarFinalizados() async {
+    final finalizados = patients
+        .where((p) => p.tratamientoFinalizado && p.id != null)
+        .toList();
+    if (finalizados.isEmpty) return;
+
+    try {
+      final total = <String, int>{};
+      for (final p in finalizados) {
+        final d = await DatabaseService.instance.contarDatosPaciente(p.id!);
+        d.forEach((k, v) => total[k] = (total[k] ?? 0) + v);
+      }
+      if (!mounted) return;
+
+      final nombres = finalizados
+          .map((p) => '• ${p.nombre} ${p.apellido}')
+          .join('\n');
+      final ok = await _confirmarEliminacion(
+        titulo: finalizados.length == 1
+            ? 'Eliminar 1 paciente finalizado'
+            : 'Eliminar ${finalizados.length} pacientes finalizados',
+        detalle: '$nombres\n\nJunto con ${_resumenDatos(total)}.',
+      );
+      if (!ok) return;
+
+      var borrados = 0;
+      for (final p in finalizados) {
+        if (await DatabaseService.instance.deletePatient(p.id!)) {
+          borrados++;
+          widget.onPatientDeleted?.call(p.id!);
+        }
+      }
+      await _loadPatients();
+      _avisar(borrados == 1
+          ? 'Se eliminó 1 paciente'
+          : 'Se eliminaron $borrados pacientes');
+    } catch (e) {
+      await _loadPatients();
+      _avisar('No se pudieron eliminar los pacientes: $e');
+    }
+  }
+
+  // Estado del tratamiento bajo el nombre.
+  Widget _estadoTratamiento(Patient patient) {
+    final finalizado = patient.tratamientoFinalizado;
+    final color = finalizado ? adaptar(Colors.grey.shade700) : Colors.green.shade700;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Text(
+        finalizado
+            ? 'Tratamiento finalizado el ${_formatDate(patient.fechaFinTratamiento)}'
+            : 'En tratamiento',
+        style: TextStyle(
+          color: color,
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+
+  Widget _menuPaciente(Patient patient) {
+    return PopupMenuButton<String>(
+      tooltip: 'Más opciones',
+      onSelected: (opcion) {
+        switch (opcion) {
+          case 'finalizar':
+            _finalizarTratamiento(patient);
+          case 'reabrir':
+            _reabrirTratamiento(patient);
+          case 'eliminar':
+            _eliminarPaciente(patient);
+        }
+      },
+      itemBuilder: (context) => patient.tratamientoFinalizado
+          ? const [
+              PopupMenuItem(
+                value: 'reabrir',
+                child: ListTile(
+                  leading: Icon(Icons.replay),
+                  title: Text('Reabrir tratamiento'),
+                ),
+              ),
+              PopupMenuItem(
+                value: 'eliminar',
+                child: ListTile(
+                  leading: Icon(Icons.delete_forever, color: Colors.redAccent),
+                  title: Text(
+                    'Eliminar paciente',
+                    style: TextStyle(color: Colors.redAccent),
+                  ),
+                ),
+              ),
+            ]
+          : const [
+              PopupMenuItem(
+                value: 'finalizar',
+                child: ListTile(
+                  leading: Icon(Icons.task_alt),
+                  title: Text('Finalizar tratamiento'),
+                ),
+              ),
+            ],
+    );
+  }
+
   // LISTA DE PACIENTES
   Widget _buildPatientList() {
     if (_isLoading) {
@@ -178,16 +433,22 @@ class _PatientsScreenState extends State<PatientsScreen> {
       itemCount: patients.length,
       itemBuilder: (context, index) {
         final patient = patients[index];
+        final finalizado = patient.tratamientoFinalizado;
 
         return Card(
           margin: const EdgeInsets.only(bottom: 16),
+          color: finalizado ? adaptar(const Color(0xFFF0F1F4)) : null,
           child: Padding(
             padding: const EdgeInsets.all(20),
             child: Row(
               children: [
-                const CircleAvatar(
+                CircleAvatar(
                   radius: 26,
-                  child: Icon(Icons.person),
+                  backgroundColor: finalizado ? adaptar(Colors.grey.shade300) : null,
+                  child: Icon(
+                    finalizado ? Icons.task_alt : Icons.person,
+                    color: finalizado ? adaptar(Colors.grey.shade700) : null,
+                  ),
                 ),
 
                 const SizedBox(width: 20),
@@ -203,6 +464,10 @@ class _PatientsScreenState extends State<PatientsScreen> {
                           fontWeight: FontWeight.bold,
                         ),
                       ),
+
+                      const SizedBox(height: 6),
+
+                      _estadoTratamiento(patient),
 
                       const SizedBox(height: 8),
 
@@ -225,6 +490,10 @@ class _PatientsScreenState extends State<PatientsScreen> {
                   icon: const Icon(Icons.person_add_alt_1),
                   label: const Text('Seleccionar paciente'),
                 ),
+
+                const SizedBox(width: 4),
+
+                _menuPaciente(patient),
               ],
             ),
           ),
@@ -237,7 +506,7 @@ class _PatientsScreenState extends State<PatientsScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFF5F7FB),
+      backgroundColor: adaptar(const Color(0xFFF5F7FB)),
       body: Padding(
         padding: const EdgeInsets.all(32),
         child: Column(
@@ -264,12 +533,28 @@ class _PatientsScreenState extends State<PatientsScreen> {
                   ],
                 ),
 
-                ElevatedButton.icon(
-                  onPressed: _isLoading || loadError != null
-                      ? null
-                      : _showAddPatientDialog,
-                  icon: const Icon(Icons.person_add),
-                  label: const Text('Agregar paciente'),
+                Row(
+                  children: [
+                    if (_numFinalizados > 0) ...[
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.redAccent,
+                          side: const BorderSide(color: Colors.redAccent),
+                        ),
+                        onPressed: _isLoading ? null : _eliminarFinalizados,
+                        icon: const Icon(Icons.delete_sweep_outlined),
+                        label: Text('Eliminar finalizados ($_numFinalizados)'),
+                      ),
+                      const SizedBox(width: 12),
+                    ],
+                    ElevatedButton.icon(
+                      onPressed: _isLoading || loadError != null
+                          ? null
+                          : _showAddPatientDialog,
+                      icon: const Icon(Icons.person_add),
+                      label: const Text('Agregar paciente'),
+                    ),
+                  ],
                 ),
               ],
             ),

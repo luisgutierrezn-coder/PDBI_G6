@@ -2,6 +2,7 @@
 #python -m uvicorn server:app --host 127.0.0.1 --port 8000
 
 import asyncio
+import faulthandler
 import json
 import time
 import threading
@@ -12,13 +13,21 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
 from pydantic import BaseModel, Field
 
 from metrics.session_manager import SessionManager
-from metrics import emg_metrics, emg_progreso
+from metrics import emg_metrics, emg_progreso, camara_progreso
 from camera_manager import CameraManager
 from hand_tracking import HandTracker
 from gesture_classifier import GestureClassifier
-from placas import GestorPlacas, buscar_placas, CODIGO_MAKI
+from camera_logger import CameraLogger
+from camera_fusion import CameraFusion
+from placas import GestorPlacas, buscar_placas, recordar_ip, CODIGO_MAKI
 import wifi_ble
 from pydantic import BaseModel
+
+# Si el servidor se cae sin mensaje (error de OpenCV, MediaPipe o del video), aquí queda en qué hilo y línea fue
+_registro_caidas = open("caidas_servidor.log", "a", encoding="utf-8")
+_registro_caidas.write(f"\n--- servidor iniciado {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n")
+_registro_caidas.flush()
+faulthandler.enable(_registro_caidas, all_threads=True)
 
 
 # ==================================================
@@ -34,6 +43,27 @@ WINDOW_1_NAME = "MaKi - Camara 1"
 WINDOW_2_NAME = "MaKi - Camara 2"
 
 CAMERA_2_ENABLED = False
+
+# Resolución que se pide a las cámaras ESP al iniciar la sesión (QVGA, VGA o SVGA). None = no se cambia.
+TAMANO_VIDEO_ESP = "QVGA"
+
+# True: si la cámara principal pierde la mano, la secundaria la reemplaza (camera_fusion.py).
+# False: las métricas salen solo de la cámara principal.
+RESPALDO_CAMARA_2 = True
+
+# Cámara principal de cada ejercicio ("camera_1" o "camera_2"); la otra es la secundaria.
+CAMARA_PRINCIPAL = {
+    "pinch_index": "camera_1",
+    "full_fist": "camera_2",
+    "finger_abduction": "camera_2",
+    "wrist_movement": "camera_1"
+}
+
+MAX_EDAD_CAMARA_2 = 0.3
+
+# La app empieza a contar el ejercicio recién cuando la cámara entrega su primer cuadro.
+# Si en este tiempo no llega ninguno, la sesión no se inicia.
+ESPERA_PRIMER_CUADRO = 15
 
 
 # ==================================================
@@ -110,6 +140,22 @@ def close_camera_2_window():
     if window_2_created:
         cv2.destroyWindow(WINDOW_2_NAME)
         window_2_created = False
+
+
+def mostrar_encima(nombre, imagen):
+    """cv2.imshow que deja la ventana delante de la app (si no, queda detrás de todo y cuesta encontrarla)."""
+    try:
+        nueva = cv2.getWindowProperty(nombre, cv2.WND_PROP_VISIBLE) < 1
+    except cv2.error:
+        nueva = True
+
+    cv2.imshow(nombre, imagen)
+
+    if nueva:
+        try:
+            cv2.setWindowProperty(nombre, cv2.WND_PROP_TOPMOST, 1)
+        except (cv2.error, AttributeError):
+            pass
 
 
 def close_all_camera_windows():
@@ -219,7 +265,17 @@ def webcam_capture_loop(
     tracker = None
     esp_tracker_2 = None
     grabador = None
+    registro = None
     last_count = -1
+    last_count_2 = -1
+    cuadro = 0
+    display_2 = None
+    t_camara_2 = 0.0
+    landmarks_2 = None
+    frame_2 = None
+    medidas_2 = None
+    fusion = None
+    tracker_principal = None
 
     use_esp = source == "esp"
 
@@ -237,6 +293,12 @@ def webcam_capture_loop(
     try:
         if use_esp:
             print("Iniciando cámaras ESP...")
+
+            if TAMANO_VIDEO_ESP:
+                for camera_id in CAMERA_IDS:
+                    placa = gestor_placas.de_camara(camera_id)
+                    if placa is not None:
+                        placa.orden(f"TAMANO {TAMANO_VIDEO_ESP}")
 
             gestor_placas.encender_video(CAMERA_IDS)
 
@@ -258,7 +320,35 @@ def webcam_capture_loop(
 
         tracker = HandTracker(MODEL_PATH)
 
+        principal = "camera_1"
+        if use_esp and camera_manager.is_configured("camera_2"):
+            principal = CAMARA_PRINCIPAL.get(exercise, "camera_1")
+
+        fusion = CameraFusion(principal, respaldo=RESPALDO_CAMARA_2)
+        tracker_principal = esp_tracker_2 if principal == "camera_2" else tracker
+        print("Cámara principal:", principal)
+
         session_manager.start(total_reps, exercise=exercise)
+
+        registro = CameraLogger(exercise)
+
+        # La cámara tarda unos segundos en entregar imagen después de abrirse: se espera
+        # el primer cuadro para que el posicionamiento no empiece sin datos.
+        fin_espera = time.perf_counter() + ESPERA_PRIMER_CUADRO
+
+        while not stop_event.is_set():
+            if use_esp:
+                if camera_manager.get_frame("camera_1") is not None:
+                    break
+            else:
+                ok, _ = cap.read()
+                if ok:
+                    break
+
+            if time.perf_counter() > fin_espera:
+                raise RuntimeError("La cámara se abrió, pero no entrega imagen.")
+
+            time.sleep(0.05)
 
         print(f"Webcam abierta. Ejercicio: {exercise}")
 
@@ -275,7 +365,8 @@ def webcam_capture_loop(
         # ==========================================
 
         def capture_frame():
-            nonlocal timestamp, last_count
+            nonlocal timestamp, last_count, last_count_2, cuadro, display_2, t_camara_2
+            nonlocal landmarks_2, frame_2, medidas_2
 
             if use_esp:
                 count = camera_manager.get_frame_count("camera_1")
@@ -310,6 +401,63 @@ def webcam_capture_loop(
                 detected=landmarks is not None
             )
 
+            # La Cámara 2 también se procesa. Las métricas salen de la principal del ejercicio, o de la
+            # secundaria si la principal pierde la mano (camera_fusion). Todo queda en camera_logger.
+            cuadro += 1
+            medidas_1 = (distances, pip, dip) if distances is not None else None
+            registro.agregar(
+                cuadro, "camera_1", "camera_1", distances, pip,
+                tracker.last_palm_orientation_deg if medidas_1 else None,
+                tracker.last_hand_angle_deg
+            )
+
+            if use_esp and camera_manager.is_configured("camera_2"):
+                count_2 = camera_manager.get_frame_count("camera_2")
+
+                if count_2 != last_count_2:
+                    last_count_2 = count_2
+                    nuevo_2 = camera_manager.get_frame("camera_2")
+
+                    if nuevo_2 is not None:
+                        frame_2 = nuevo_2
+                        display_2, pip_2, dip_2, landmarks_2, distances_2 = (
+                            esp_tracker_2.process(frame_2, timestamp)
+                        )
+                        medidas_2 = (
+                            (distances_2, pip_2, dip_2)
+                            if distances_2 is not None else None
+                        )
+                        t_camara_2 = time.perf_counter()
+                        registro.agregar(
+                            cuadro, "camera_2", "camera_2", distances_2, pip_2,
+                            esp_tracker_2.last_palm_orientation_deg if medidas_2 else None,
+                            esp_tracker_2.last_hand_angle_deg
+                        )
+
+            camara_2_al_dia = (
+                esp_tracker_2 is not None
+                and time.perf_counter() - t_camara_2 < MAX_EDAD_CAMARA_2
+            )
+
+            if not is_wrist:
+                distances, pip, dip = fusion.combinar({
+                    "camera_1": medidas_1,
+                    "camera_2": medidas_2 if camara_2_al_dia else None
+                })
+                usar_2 = fusion.usando == "camera_2"
+                registro.agregar(
+                    cuadro, "metricas",
+                    fusion.usando if distances is not None else None,
+                    distances, pip
+                )
+            else:
+                # La muñeca usa siempre su cámara principal (ángulo 2D en el plano de la imagen)
+                usar_2 = fusion.principal == "camera_2"
+
+            # El gesto se reconoce con la cámara de la que salen los datos
+            if usar_2:
+                landmarks, frame = (landmarks_2, frame_2) if camara_2_al_dia else (None, frame)
+
             return display, pip, dip, landmarks, distances, frame
 
         # ==========================================
@@ -320,25 +468,19 @@ def webcam_capture_loop(
             global window_1_created, window_2_created
 
             if not use_esp:
-                cv2.imshow(WEBCAM_WINDOW_NAME, display)
+                mostrar_encima(WEBCAM_WINDOW_NAME, display)
                 cv2.waitKey(1)
                 return
 
             if show_camera_1:
-                cv2.imshow(WINDOW_1_NAME, display)
+                mostrar_encima(WINDOW_1_NAME, display)
                 window_1_created = True
             else:
                 close_camera_1_window()
 
             if show_camera_2:
-                frame_2 = camera_manager.get_frame("camera_2")
-
-                if frame_2 is not None:
-                    elapsed_ms = int(
-                        (time.perf_counter() - camera_start) * 1000
-                    )
-                    display_2 = esp_tracker_2.process(frame_2, elapsed_ms)[0]
-                    cv2.imshow(WINDOW_2_NAME, display_2)
+                if display_2 is not None:
+                    mostrar_encima(WINDOW_2_NAME, display_2)
                     window_2_created = True
             else:
                 close_camera_2_window()
@@ -389,7 +531,7 @@ def webcam_capture_loop(
                     2
                 )
 
-            cv2.imshow(WEBCAM_WINDOW_NAME, frame)
+            mostrar_encima(WEBCAM_WINDOW_NAME, frame)
 
             if cv2.waitKey(1) & 0xFF == 27:
                 stop_event.set()
@@ -409,7 +551,7 @@ def webcam_capture_loop(
                 return {
                     "distance": None,
                     "finger_angles": None,
-                    "hand_angle_deg": tracker.last_hand_angle_deg,
+                    "hand_angle_deg": tracker_principal.last_hand_angle_deg,
                     "abduction": None,
                     "full_fist_angles": None
                 }
@@ -492,7 +634,7 @@ def webcam_capture_loop(
 
             if is_wrist:
 
-                hand_angle = tracker.last_hand_angle_deg
+                hand_angle = tracker_principal.last_hand_angle_deg
 
                 if hand_angle is None:
                     return None
@@ -597,6 +739,8 @@ def webcam_capture_loop(
 
             session_manager.begin_positioning()
             grabador.marcar("posicionamiento")
+            registro.marcar("posicionamiento")
+            fusion.empezar_sesgo()
 
             def process():
 
@@ -652,6 +796,8 @@ def webcam_capture_loop(
         if not run_positioning(initial_title):
             return
 
+        fusion.fijar_sesgo()
+
         # ==========================================
         # FASE 2: REPETICIONES
         # ==========================================
@@ -660,6 +806,7 @@ def webcam_capture_loop(
 
             session_manager.begin_rep(rep)
             grabador.marcar("ejecucion", rep)
+            registro.marcar("ejecucion", rep)
 
             rep_start = time.perf_counter()
 
@@ -722,6 +869,7 @@ def webcam_capture_loop(
             if ok:
                 session_manager.finish_rep()
                 grabador.marcar(None)
+                registro.marcar("espera")
 
             return ok
         
@@ -793,6 +941,9 @@ def webcam_capture_loop(
     finally:
         if grabador is not None and grabador.activo:
             grabador.detener()
+
+        if registro is not None:
+            registro.cerrar()
 
         if cap is not None:
             cap.release()
@@ -897,7 +1048,7 @@ async def rehabilitation_start(
 
     await asyncio.to_thread(
         started_event.wait,
-        5
+        ESPERA_PRIMER_CUADRO + 10
     )
 
     if not started_event.is_set():
@@ -1155,21 +1306,12 @@ def vista_previa_loop(stop_event, camera_ids):
                     continue
 
                 ms = int((time.perf_counter() - inicio) * 1000)
+                # process() ya escribe "MANO DETECTADA" / "NO SE DETECTA UNA MANO" en la imagen; antes aquí se
+                # escribía otra vez, casi encima, y salía repetido
                 display, _, _, landmarks, _ = trackers[camera_id].process(frame, ms)
 
-                detectada = landmarks is not None
-                cv2.putText(
-                    display,
-                    "Mano detectada" if detectada else "No se detecta la mano",
-                    (10, 25),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.7,
-                    (0, 200, 0) if detectada else (0, 0, 255),
-                    2
-                )
-
                 nombre = PREVIEW_NAMES[camera_id]
-                cv2.imshow(nombre, display)
+                mostrar_encima(nombre, display)
                 abiertas.add(nombre)
 
             if cv2.waitKey(15) & 0xFF == 27:
@@ -1470,9 +1612,10 @@ def calibrar_mvc(datos: CalibracionMvc):
 # ==================================================
 
 class ProgresoEmgRequest(BaseModel):
-    # De la sesión más antigua a la más nueva: cada una con el resultado "emg" de sus ejercicios
+    # De la sesión más antigua a la más nueva: cada una con el resultado "emg" de sus ejercicios y, si hubo,
+    # {"calibracion_sesion": {canal: {"reposo_mv", "mvc_mv"}}} con la calibración guardada de esa sesión
     sesiones: list[list[dict]]
-    nivel: Literal["bajo", "medio_alto"] | None = None
+    nivel: Literal["bajo", "medio_alto"] | None = None   # ya no se usa (el criterio es del terapeuta)
 
 
 @app.post("/progreso/emg")
@@ -1481,18 +1624,44 @@ def progreso_emg(datos: ProgresoEmgRequest):
     sesiones = []
 
     for ejercicios in datos.sesiones:
-        valores, reps = {}, {}
+        valores, reps, avisos = {}, {}, []
 
         for resultado in ejercicios:
+            if "calibracion_sesion" in resultado:
+                v, a = emg_metrics.fuerza_maxima(resultado["calibracion_sesion"])
+                valores.update(v)
+                avisos += a
+                continue
+
             v, r = emg_metrics.indicadores(resultado)
             valores.update(v)
             reps.update(r)
+            avisos += emg_metrics.avisos(resultado)
 
-        sesiones.append({"valores": valores, "reps": reps})
+        sesiones.append({"valores": valores, "reps": reps, "avisos": list(dict.fromkeys(avisos))})
 
     return {
         "success": True,
         **emg_progreso.evolucion(sesiones, datos.nivel)
+    }
+
+
+# ==================================================
+# EVOLUCIÓN DE LA CÁMARA (PROGRESO)
+# ==================================================
+
+class ProgresoCamaraRequest(BaseModel):
+    # De la sesión más antigua a la más nueva: cada una con los resultados guardados de sus ejercicios
+    # ({"exercise", "summary", "repetitions"}, tal como quedan en result_json)
+    sesiones: list[list[dict]]
+
+
+@app.post("/progreso/camara")
+def progreso_camara(datos: ProgresoCamaraRequest):
+
+    return {
+        "success": True,
+        **camara_progreso.evolucion(datos.sesiones)
     }
 
 
@@ -1678,6 +1847,9 @@ def configurar_por_bluetooth(datos: WifiBluetooth):
 
     ok = respuesta.startswith("ok,") or respuesta == "desconectada"
 
+    if respuesta.startswith("ok,"):
+        recordar_ip(respuesta.split(",", 1)[1])
+
     return {
         "success": ok,
         "respuesta": respuesta,
@@ -1723,7 +1895,7 @@ async def start_webcam(request: WebcamStartRequest):
 
     await asyncio.to_thread(
         started_event.wait,
-        5
+        ESPERA_PRIMER_CUADRO + 10
     )
 
     if not started_event.is_set():
@@ -2017,7 +2189,7 @@ async def next_repetition():
     # y calcule su confiabilidad, para devolverla a la app.
     number, reliability = None, None
 
-    if rep_number is not None:
+    if rep_number is not None and gesture_classifier is not None and gesture_classifier.disponible:
         for _ in range(100):
             number, reliability = (
                 session_manager.last_repetition_reliability(rep_number)
@@ -2046,3 +2218,13 @@ async def finish_rehabilitation():
         "success": last_result is not None,
         "result": last_result
     }
+
+
+# ==================================================
+# ORDEN DE LAS RUTAS
+# ==================================================
+# FastAPI usa la primera ruta que coincide. /devices/{camera_id}/start y /stop están declaradas antes que
+# /devices/preview/start y /stop, así que "preview" se tomaba como nombre de cámara y la vista previa
+# respondía "Identificador de cámara no válido". Las rutas fijas de la vista previa van primero.
+_rutas_vista_previa = [r for r in app.router.routes if getattr(r, "path", "").startswith("/devices/preview")]
+app.router.routes[:] = _rutas_vista_previa + [r for r in app.router.routes if r not in _rutas_vista_previa]

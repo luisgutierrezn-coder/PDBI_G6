@@ -43,7 +43,9 @@ EJERCICIOS_EMG = {
     },
     "pinch_index": {
         "gesto": "pinza",
-        "principal": ("muneca", "flexores"),
+        # Solo el electrodo de muñeca. Antes, sin él, se usaban los flexores, que en la pinza casi no se
+        # activan (1.2 veces el reposo en una prueba con un voluntario sano): la curva de la pinza seguía ruido.
+        "principal": ("muneca",),
         "antagonista": None,
         "movimiento": "pinch_excursion"
     }
@@ -52,6 +54,25 @@ EJERCICIOS_EMG = {
 MIN_MUESTRAS = 5
 SUELTO_MAX = 0.2          # más del 20 % del tramo con electrodo suelto: la repetición no cuenta
 VECES_ACTIVO = 2          # como el firmware: activo si supera 2 veces el reposo
+# como el firmware: si la MVC no llega a estas veces el reposo, la señal es débil (bajo para pacientes con ACV)
+RELACION_MIN = {"flexores": 10, "extensores": 10, "muneca": 5}
+# Co-contracción y movimiento por mV son cocientes: si la activación del ejercicio no llega a 3 veces el reposo,
+# el ruido de reposo pesa demasiado y el cociente sigue al ruido. A 3 veces, el ruido suma ≤ 6 % a la amplitud.
+# En 5 sesiones de un voluntario sano (2026-11-27) el puño salió a 1.9–3.3 veces el reposo y la co-contracción iba de 2.0
+# a 0.5 solo porque la activación subía.
+VECES_COCIENTE = 3
+
+
+def calidad_canal(reposo_mv, mvc_mv, canal=None):
+    """(ok, aviso) de un canal según su calibración. Sin calibración no se puede revisar: se acepta."""
+    if not reposo_mv or not mvc_mv:
+        return True, None
+    veces = mvc_mv / reposo_mv
+    minimo = RELACION_MIN.get(canal, 10)
+    if veces >= minimo:
+        return True, None
+    return False, (f"señal débil (la MVC llegó a {veces:.1f} veces el reposo, mínimo {minimo}); "
+                   "no se usó: recolocar el electrodo")
 
 
 def ventana_estable(duracion):
@@ -172,7 +193,9 @@ def calcular(exercise, datos_placas, segmentos, movimiento_por_rep=None):
     principal = next((c for c in cfg["principal"] if c in series), None)
 
     if principal is None:
-        return {"disponible": False, "motivo": "no hay datos del canal necesario"}
+        motivo = ("sin electrodo de muñeca en esta sesión" if exercise == "pinch_index"
+                  else "no hay datos del canal necesario")
+        return {"disponible": False, "motivo": motivo}
 
     segmentos = [s for s in segmentos if s.get("fin") is not None]
     cal = calibracion.get(principal, {})
@@ -202,9 +225,11 @@ def calcular(exercise, datos_placas, segmentos, movimiento_por_rep=None):
         r = metricas_repeticion(series, s, principal, cfg["antagonista"], reposo, umbral, mvc)
         r["numero"] = s["rep"]
 
+        # Eficiencia = movimiento de la cámara por cada mV de activación. Antes era por % MVC, pero la MVC del
+        # mismo día sube junto con la fuerza y esconde la mejora (ver emg_progreso.py).
         movimiento = movimiento_por_rep.get(s["rep"])
-        if r["valid"] and movimiento is not None and r.get("pct_mvc"):
-            r["eficiencia"] = round(movimiento / r["pct_mvc"], 4)
+        if r["valid"] and movimiento is not None and r.get("amplitud_mv"):
+            r["eficiencia"] = round(movimiento / r["amplitud_mv"], 4)
 
         repeticiones.append(r)
 
@@ -212,17 +237,26 @@ def calcular(exercise, datos_placas, segmentos, movimiento_por_rep=None):
     activas = [r for r in validas if r["activo"]]
     gesto = cfg["gesto"]
 
+    calidad_ok, calidad_aviso = calidad_canal(reposo if origen == "calibracion" else None, mvc, principal)
+
     resumen = {
         "gesto": gesto,
         "canal": principal,
+        # Si la calibración de este músculo salió débil, la sesión no entra a la evolución (ver indicadores)
+        "calidad_ok": calidad_ok,
+        "calidad_aviso": calidad_aviso,
         "repeticiones_validas": len(validas),
         "repeticiones_activas": len(activas),
         "reposo_mv": _redondo(reposo),
         "mvc_mv": _redondo(mvc),
         "origen_reposo": origen,
         "senal_veces_reposo": _redondo(_mediana([r["veces_reposo"] for r in validas])),
-        # Como MaKi_progreso: un gesto que no llega a 2 veces el reposo no cuenta como activación
-        "activacion_mv": _redondo(_mediana([r["amplitud_mv"] for r in activas])),
+        # La activación es la mediana de TODAS las repeticiones válidas, aunque no lleguen a 2 veces el reposo.
+        # Antes solo contaban las activas: si el paciente dejaba de activar, la sesión quedaba sin valor y la
+        # evolución mostraba "armando línea base" en vez de "retroceso". "activa" dice si llegó al umbral.
+        "activacion_mv": _redondo(_mediana([r["amplitud_mv"] for r in validas])),
+        "activa": bool(activas) and _mediana([r["amplitud_mv"] for r in validas]) >= VECES_ACTIVO * (reposo or 0),
+        # El % MVC queda solo para mostrarlo en la sesión: no entra a la evolución
         "activacion_pct_mvc": _redondo(_mediana([r["pct_mvc"] for r in activas]), 1),
         "inestabilidad": _redondo(_mediana([r["cv"] for r in activas]), 4),
         "reaccion_s": _redondo(_mediana([r["t_activacion_s"] for r in activas])),
@@ -245,6 +279,14 @@ def calcular(exercise, datos_placas, segmentos, movimiento_por_rep=None):
     }
 
 
+def activacion_suficiente(resumen):
+    """¿La activación del ejercicio llegó a VECES_COCIENTE veces el reposo? (para los cocientes)"""
+    veces = resumen.get("senal_veces_reposo")
+    if veces is None and resumen.get("reposo_mv") and resumen.get("activacion_mv") is not None:
+        veces = resumen["activacion_mv"] / resumen["reposo_mv"]
+    return veces is not None and veces >= VECES_COCIENTE
+
+
 def indicadores(resultado_emg):
     """Pasa el resumen de un ejercicio a los nombres de indicador de la evolución (emg_progreso.py),
     junto con los valores por repetición (para el ruido propio del paciente)."""
@@ -253,19 +295,32 @@ def indicadores(resultado_emg):
 
     r = resultado_emg["resumen"]
     g = r["gesto"]
+
+    # La pinza solo vale con el electrodo de muñeca (los resultados viejos pueden traerla medida con flexores)
+    if g == "pinza" and r.get("canal") != "muneca":
+        return {}, {}
+
+    # Filtro de calidad. Los resultados guardados antes de este cambio no traen "calidad_ok": se revisa con
+    # el reposo y la MVC de su calibración, que sí traen.
+    ok = r.get("calidad_ok")
+    if ok is None:
+        ok, _ = calidad_canal(r.get("reposo_mv") if r.get("origen_reposo") == "calibracion" else None,
+                              r.get("mvc_mv"), r.get("canal"))
+    if not ok:
+        return {}, {}
     activas = [x for x in resultado_emg["repeticiones"] if x.get("valid") and x.get("activo")]
 
+    # Sin % MVC: la evolución se lee en mV frente a la línea base del propio paciente
     valores = {
         f"activacion_{g}_mv": r["activacion_mv"],
-        f"activacion_{g}_pct_mvc": r["activacion_pct_mvc"],
         f"inestabilidad_{g}": r["inestabilidad"],
         f"eficiencia_{g}": r["eficiencia"],
         f"reaccion_{g}_s": r["reaccion_s"],
         f"senal_{g}_veces": r["senal_veces_reposo"]
     }
+    validas = [x for x in resultado_emg["repeticiones"] if x.get("valid")]
     por_rep = {
-        f"activacion_{g}_mv": [x["amplitud_mv"] for x in activas],
-        f"activacion_{g}_pct_mvc": [x["pct_mvc"] for x in activas],
+        f"activacion_{g}_mv": [x["amplitud_mv"] for x in validas],
         f"inestabilidad_{g}": [x["cv"] for x in activas],
         f"eficiencia_{g}": [x.get("eficiencia") for x in activas],
         f"reaccion_{g}_s": [x["t_activacion_s"] for x in activas]
@@ -279,6 +334,62 @@ def indicadores(resultado_emg):
             if x.get("antagonista_mv") is not None and x["amplitud_mv"] > 0
         ]
 
+    if not activacion_suficiente(r):
+        for k in (f"cocontraccion_{g}", f"eficiencia_{g}"):
+            valores.pop(k, None)
+            por_rep.pop(k, None)
+
     valores = {k: v for k, v in valores.items() if v is not None}
     por_rep = {k: [x for x in v if x is not None] for k, v in por_rep.items()}
     return valores, por_rep
+
+
+NOMBRE_CANAL = {"flexores": "flexores", "extensores": "extensores", "muneca": "muñeca"}
+NOMBRE_GESTO = {"cerrar": "puño", "pinza": "pinza"}
+
+
+def fuerza_maxima(calibracion):
+    """Calibración de una sesión ({canal: {reposo_mv, mvc_mv}}) → (valores, avisos).
+
+    La MVC en mV de cada músculo es su fuerza máxima de ese día: se compara consigo misma entre sesiones (no se
+    divide nada entre ella). Si la señal salió débil, ese músculo no entra y queda el aviso.
+    """
+    valores, avisos = {}, []
+    for canal, d in (calibracion or {}).items():
+        if not isinstance(d, dict):
+            continue
+        mvc, reposo = d.get("mvc_mv"), d.get("reposo_mv")
+        if not mvc:
+            continue
+        ok, aviso = calidad_canal(reposo, mvc, canal)
+        if ok:
+            valores[f"fuerza_maxima_{canal}"] = float(mvc)
+        else:
+            avisos.append(f"Fuerza máxima de {NOMBRE_CANAL.get(canal, canal)}: {aviso}")
+    return valores, avisos
+
+
+def avisos(resultado_emg):
+    """Por qué un ejercicio no aportó EMG a la evolución (para mostrárselo al terapeuta)."""
+    if not isinstance(resultado_emg, dict):
+        return []
+    if not resultado_emg.get("disponible"):
+        motivo = resultado_emg.get("motivo")
+        return [f"EMG: {motivo}"] if motivo and "por ahora" not in motivo else []
+    r = resultado_emg.get("resumen") or {}
+    if r.get("gesto") == "pinza" and r.get("canal") != "muneca":
+        return ["EMG: sin electrodo de muñeca en esta sesión"]
+    ok = r.get("calidad_ok")
+    aviso = r.get("calidad_aviso")
+    if ok is None:
+        ok, aviso = calidad_canal(r.get("reposo_mv") if r.get("origen_reposo") == "calibracion" else None,
+                                  r.get("mvc_mv"), r.get("canal"))
+    gesto = NOMBRE_GESTO.get(r.get("gesto"), r.get("gesto"))
+    if not ok:
+        return [f"{gesto} ({NOMBRE_CANAL.get(r.get('canal'), r.get('canal'))}): {aviso}"]
+    if not activacion_suficiente(r):
+        veces = r.get("senal_veces_reposo")
+        cuanto = f" ({veces:.1f} veces el reposo; hace falta {VECES_COCIENTE})" if veces is not None else ""
+        cuales = "co-contracción ni movimiento por mV" if r.get("gesto") == "cerrar" else "movimiento por mV"
+        return [f"{gesto.capitalize()}: activación baja{cuanto}, no se calculan {cuales}"]
+    return []
